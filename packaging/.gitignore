@@ -1,0 +1,4 @@
+# PyInstaller intermediates and native portable output
+/build/
+/dist/
+*.log

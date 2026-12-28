@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Frame Our Work · 工程优化工作台</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("fow.theme");
+          var dark =
+            saved === "dark" ||
+            (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.dataset.theme = "dark";
+        } catch (_) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/graph.css" />
+    <link rel="stylesheet" href="/workspace.css" />
+  </head>
+  <body class="sign-in">
+    <aside class="sidebar">
+      <div class="brand">
+        <img width="30" height="30" src="/icon.svg" alt="" />
+        <div class="brand-text">
+          <span>Frame Our Work</span>
+        </div>
+      </div>
+      <button class="new" data-action="new"><span data-icon="plus"></span>新建任务</button>
+      <nav aria-label="工作台">
+        <button data-view="home"><span data-icon="grid"></span>全部任务</button>
+        <button data-view="bots"><span data-icon="bot"></span>Bot</button>
+        <button data-view="templates"><span data-icon="fork"></span>模板</button>
+        <button data-view="monitor"><span data-icon="monitor"></span>监控中心</button>
+        <button data-view="library"><span data-icon="stack"></span>经验库</button>
+      </nav>
+      <div id="recent"></div>
+      <div class="sidebar-bottom">
+        <button class="settings-link" data-view="settings"><span data-icon="gear"></span>设置</button>
+        <button
+          class="theme-toggle"
+          data-action="toggle-theme"
+          type="button"
+          aria-label="切换浅色或深色主题"
+          title="切换主题"
+        >
+          <span data-icon="moon"></span>
+          <span class="theme-label">深色模式</span>
+        </button>
+      </div>
+      <footer id="local"></footer>
+    </aside>
+    <main>
+      <header>
+        <div id="crumb">工程优化工作台</div>
+        <div id="tools"></div>
+        <button class="icon-button" data-action="refresh" aria-label="刷新" title="刷新">
+          <span data-icon="refresh"></span>
+        </button>
+      </header>
+      <div id="error" role="alert" tabindex="-1" hidden></div>
+      <div id="content">
+        <div class="boot-skeleton" aria-busy="true" aria-label="正在加载工作台">
+          <div class="skel-bar" style="width: 180px; height: 24px"></div>
+          <div class="skel-grid">
+            <div class="skel-card"></div>
+            <div class="skel-card"></div>
+            <div class="skel-card"></div>
+            <div class="skel-card"></div>
+          </div>
+          <div class="skel-card" style="height: 220px"></div>
+        </div>
+      </div>
+      <div class="sr" role="status" id="notice"></div>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+    <script src="/icons.js"></script>
+    <script src="/chart.js"></script>
+    <script src="/monitor.js"></script>
+    <script src="/bots.js"></script>
+    <script src="/roundtable.js"></script>
+    <script src="/workspace.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,1067 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import uuid
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .domain import (
+    CandidateSpec,
+    CandidateStatus,
+    EvidenceKind,
+    RepositoryBinding,
+    TrialStatus,
+    WorkContract,
+    WorkStatus,
+    canonical_json,
+    digest_json,
+    utc_now,
+)
+
+
+class StoreError(RuntimeError):
+    pass
+
+
+class FowStore:
+    """SQLite authority for the v2 campaign domain.
+
+    The store deliberately contains no Provider, Session, or UI concepts.
+    """
+
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        self.path = str(path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        tables = {
+            r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        required = {
+            "works",
+            "repository_bindings",
+            "candidates",
+            "trials",
+            "evidence",
+            "approvals",
+            "experiences",
+            "audit_events",
+        }
+        if (tables or version) and (version != 2 or not required.issubset(tables)):
+            self._conn.close()
+            raise StoreError("请选择新的 --db 路径；此文件不是 FOW 实验数据库。")
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._init_schema()
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS step_times(work_id TEXT REFERENCES works(work_id), version INTEGER, phase TEXT, elapsed_ms REAL, PRIMARY KEY(work_id,version))"
+        )
+
+    def record_step(self, wid, version, phase, elapsed):
+        self._conn.execute(
+            "INSERT INTO step_times VALUES (?,?,?,?)", (wid, version, phase, round(elapsed, 3))
+        )
+
+    @contextmanager
+    def write(self):
+        """A command and its evidence commit together. Nested helpers join its transaction."""
+        with self._lock:
+            if self._conn.in_transaction:
+                yield
+            else:
+                with self._conn:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    yield
+
+    @contextmanager
+    def read(self):
+        with self._lock:
+            yield
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._conn:
+            self._conn.executescript(
+                """
+                BEGIN IMMEDIATE;
+                PRAGMA user_version = 2;
+                CREATE TABLE IF NOT EXISTS repository_bindings (
+                    binding_id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    root TEXT NOT NULL,
+                    revision TEXT NOT NULL,
+                    allowed_paths_json TEXT NOT NULL,
+                    execution_profile_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS works (
+                    work_id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    objective TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    contract_json TEXT,
+                    contract_digest TEXT,
+                    base_revision TEXT,
+                    search_generation INTEGER NOT NULL DEFAULT 0,
+                    max_trials INTEGER NOT NULL DEFAULT 8,
+                    trials_used INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS drafts (
+                    work_id TEXT PRIMARY KEY REFERENCES works(work_id),
+                    spec TEXT NOT NULL, preview TEXT NOT NULL, digest TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS compositions (
+                    team_id TEXT, profile TEXT, version INTEGER, content TEXT NOT NULL,
+                    PRIMARY KEY(team_id, profile, version)
+                );
+                CREATE TABLE IF NOT EXISTS assets (
+                    team_id TEXT, asset_id TEXT, version INTEGER, content TEXT NOT NULL,
+                    retired INTEGER DEFAULT 0, PRIMARY KEY(team_id,asset_id,version)
+                );
+                CREATE TABLE IF NOT EXISTS candidates (
+                    candidate_id TEXT PRIMARY KEY,
+                    work_id TEXT NOT NULL REFERENCES works(work_id),
+                    digest TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS trials (
+                    trial_id TEXT PRIMARY KEY,
+                    work_id TEXT NOT NULL REFERENCES works(work_id),
+                    candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id),
+                    status TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    trusted_receipt_digest TEXT,
+                    result_json TEXT,
+                    failure_reason TEXT,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS run_events (
+                    event_id TEXT NOT NULL,
+                    trial_id TEXT NOT NULL REFERENCES trials(trial_id) ON DELETE CASCADE,
+                    work_id TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    event_type TEXT NOT NULL,
+                    bot_id TEXT,
+                    bot_version TEXT,
+                    invocation_id TEXT,
+                    parent_invocation_id TEXT,
+                    actor TEXT NOT NULL,
+                    data_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (event_id, trial_id),
+                    UNIQUE(trial_id, seq)
+                );
+                CREATE TABLE IF NOT EXISTS run_artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    trial_id TEXT NOT NULL REFERENCES trials(trial_id) ON DELETE CASCADE,
+                    work_id TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    uri TEXT NOT NULL,
+                    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+                    byte_size INTEGER,
+                    sha256 TEXT,
+                    shared INTEGER NOT NULL DEFAULT 0,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    content_text TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS evidence (
+                    evidence_id TEXT PRIMARY KEY,
+                    work_id TEXT NOT NULL REFERENCES works(work_id),
+                    trial_id TEXT,
+                    kind TEXT NOT NULL,
+                    trusted INTEGER NOT NULL DEFAULT 0,
+                    digest TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS approvals (
+                    approval_id TEXT PRIMARY KEY,
+                    work_id TEXT NOT NULL REFERENCES works(work_id),
+                    candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id),
+                    status TEXT NOT NULL,
+                    approved_by TEXT,
+                    expires_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS experiences (
+                    experience_id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    work_id TEXT NOT NULL REFERENCES works(work_id),
+                    status TEXT NOT NULL,
+                    scope_json TEXT NOT NULL,
+                    outcome_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS migration_claim (
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    member TEXT NOT NULL,
+                    team TEXT NOT NULL,
+                    target_path TEXT NOT NULL,
+                    claimed_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    event_id TEXT PRIMARY KEY,
+                    aggregate_type TEXT NOT NULL,
+                    aggregate_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(aggregate_type, aggregate_id, version)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS single_trial ON trials(work_id,candidate_id);
+                CREATE UNIQUE INDEX IF NOT EXISTS single_approval ON approvals(work_id);
+                CREATE UNIQUE INDEX IF NOT EXISTS single_archive ON experiences(work_id);
+                CREATE INDEX IF NOT EXISTS idx_trials_work ON trials(work_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_candidates_work ON candidates(work_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_evidence_work ON evidence(work_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_experience_team ON experiences(team_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_run_events_trial_seq ON run_events(trial_id, seq);
+                CREATE INDEX IF NOT EXISTS idx_run_artifacts_trial ON run_artifacts(trial_id, created_at);
+                COMMIT;
+                """
+            )
+        existing = {row[1] for row in self._conn.execute("PRAGMA table_info(trials)")}
+        for name, definition in {
+            "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+            "bot_id": "TEXT",
+            "bot_version": "TEXT",
+            "executor": "TEXT",
+            "parent_invocation_id": "TEXT",
+            "config_snapshot_ref": "TEXT",
+            "metrics_json": "TEXT NOT NULL DEFAULT '{}'",
+        }.items():
+            if name not in existing:
+                self._conn.execute(f"ALTER TABLE trials ADD COLUMN {name} {definition}")
+        self._conn.commit()
+        artifact_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(run_artifacts)")}
+        if "content_text" not in artifact_columns:
+            self._conn.execute("ALTER TABLE run_artifacts ADD COLUMN content_text TEXT")
+            self._conn.commit()
+
+    @staticmethod
+    def _id(prefix: str) -> str:
+        return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+    def _row_json(self, row: sqlite3.Row | None, key: str) -> Any:
+        return json.loads(row[key]) if row and row[key] else None
+
+    @staticmethod
+    def _public(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: FowStore._public(item)
+                for key, item in value.items()
+                if not any(secret in str(key).lower().replace("_", "") for secret in ("apikey", "secret", "password", "authorization", "accesstoken"))
+            }
+        if isinstance(value, list):
+            return [FowStore._public(item) for item in value]
+        return value
+
+    def _trial_work(self, trial_id: str, team_id: str | None = None):
+        row = self._conn.execute(
+            "SELECT t.*, w.team_id, w.work_id AS parent_work_id FROM trials t JOIN works w ON w.work_id=t.work_id WHERE t.trial_id=?",
+            (trial_id,),
+        ).fetchone()
+        if not row or (team_id is not None and row["team_id"] != team_id):
+            raise StoreError("run not found")
+        work = self._conn.execute("SELECT * FROM works WHERE work_id=?", (row["work_id"],)).fetchone()
+        return row, work
+
+    @staticmethod
+    def _run_bot(row):
+        if not row["bot_id"]:
+            return None
+        return {
+            "botId": row["bot_id"],
+            "botVersion": row["bot_version"],
+            "executor": row["executor"] or "agent",
+            "parentInvocationId": row["parent_invocation_id"],
+            "configSnapshotRef": row["config_snapshot_ref"],
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+        }
+
+    @staticmethod
+    def _run_event_dict(row):
+        data = json.loads(row["data_json"] or "{}")
+        return {
+            "eventId": row["event_id"], "id": row["event_id"], "runId": row["trial_id"],
+            "workId": row["work_id"], "seq": row["seq"], "sequence": row["seq"],
+            "eventType": row["event_type"], "type": row["event_type"],
+            "botId": row["bot_id"], "botVersion": row["bot_version"],
+            "invocationId": row["invocation_id"], "parentInvocationId": row["parent_invocation_id"],
+            "actor": row["actor"], "data": data, "payload": data, "createdAt": row["created_at"],
+        }
+
+    @staticmethod
+    def _run_artifact_dict(row):
+        return {
+            "artifactId": row["artifact_id"], "id": row["artifact_id"], "runId": row["trial_id"],
+            "workId": row["work_id"], "name": row["name"], "uri": row["uri"],
+            "contentType": row["content_type"], "byteSize": row["byte_size"], "sha256": row["sha256"],
+            "shared": bool(row["shared"]), "metadata": json.loads(row["metadata_json"] or "{}"),
+            "content": row["content_text"] if "content_text" in row.keys() else None,
+            "downloadable": bool(row["shared"]),
+            "createdAt": row["created_at"],
+        }
+
+    def _audit(
+        self,
+        conn: sqlite3.Connection,
+        aggregate_type: str,
+        aggregate_id: str,
+        event_type: str,
+        payload: Any,
+        version: int,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                self._id("evt"),
+                aggregate_type,
+                aggregate_id,
+                version,
+                event_type,
+                canonical_json(payload),
+                utc_now(),
+            ),
+        )
+
+    def register_repository(self, binding: RepositoryBinding) -> dict[str, Any]:
+        with self.write():
+            if self._conn.execute(
+                "SELECT 1 FROM repository_bindings WHERE binding_id=?", (binding.binding_id,)
+            ).fetchone():
+                if self.get_repository(binding.binding_id) != {
+                    "bindingId": binding.binding_id,
+                    "teamId": binding.team_id,
+                    "name": binding.name,
+                    "root": binding.root,
+                    "revision": binding.revision,
+                    "allowedPaths": list(binding.allowed_paths),
+                    "executionProfileId": binding.execution_profile_id,
+                }:
+                    raise StoreError("repository binding already exists")
+                return self.get_repository(binding.binding_id)
+            self._conn.execute(
+                "INSERT INTO repository_bindings VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    binding.binding_id,
+                    binding.team_id,
+                    binding.name,
+                    binding.root,
+                    binding.revision,
+                    canonical_json(list(binding.allowed_paths)),
+                    binding.execution_profile_id,
+                ),
+            )
+        return self.get_repository(binding.binding_id)
+
+    def get_repository(self, binding_id: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM repository_bindings WHERE binding_id=?", (binding_id,)
+        ).fetchone()
+        if not row:
+            raise StoreError(f"repository binding not found: {binding_id}")
+        return {
+            "bindingId": row["binding_id"],
+            "teamId": row["team_id"],
+            "name": row["name"],
+            "root": row["root"],
+            "revision": row["revision"],
+            "allowedPaths": json.loads(row["allowed_paths_json"]),
+            "executionProfileId": row["execution_profile_id"],
+        }
+
+    def create_work(
+        self,
+        *,
+        team_id: str,
+        title: str,
+        objective: str,
+        created_by: str,
+        max_trials: int = 8,
+        work_id=None,
+    ) -> dict[str, Any]:
+        work_id = work_id or self._id("work")
+        now = utc_now()
+        with self.write():
+            self._conn.execute(
+                "INSERT INTO works(work_id, team_id, title, objective, status, max_trials, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    work_id,
+                    team_id,
+                    title,
+                    objective,
+                    WorkStatus.DRAFT.value,
+                    max_trials,
+                    created_by,
+                    now,
+                    now,
+                ),
+            )
+            self._audit(
+                self._conn,
+                "work",
+                work_id,
+                "work.created",
+                {"title": title, "objective": objective},
+                0,
+            )
+        return self.get_work(work_id)
+
+    def get_work(self, work_id: str) -> dict[str, Any]:
+        row = self._conn.execute("SELECT * FROM works WHERE work_id=?", (work_id,)).fetchone()
+        if not row:
+            raise StoreError(f"work not found: {work_id}")
+        work = dict(row)
+        if work["status"] == "draft":
+            draft = self._conn.execute(
+                "SELECT * FROM drafts WHERE work_id=?", (work_id,)
+            ).fetchone()
+            if draft:
+                work["draft"] = {
+                    "spec": json.loads(draft["spec"]),
+                    "preview": json.loads(draft["preview"]),
+                    "digest": draft["digest"],
+                }
+        work["contract"] = (
+            json.loads(work.pop("contract_json")) if work.get("contract_json") else None
+        )
+        # Earlier 0.5 previews called a simulation archive "completed".
+        if (
+            work["status"] == "completed"
+            and work["contract"]["approval_policy"].get("allowApply") is False
+        ):
+            work["status"] = WorkStatus.ARCHIVED.value
+        work["trials"] = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT * FROM trials WHERE work_id=? ORDER BY rowid", (work_id,)
+            )
+        ]
+        for trial in work["trials"]:
+            trial["result"] = (
+                json.loads(trial.pop("result_json")) if trial.get("result_json") else None
+            )
+            trial["runId"] = trial["trial_id"]
+            trial["bot"] = self._run_bot(trial) if "bot_id" in trial.keys() else None
+            trial["metrics"] = json.loads(trial.get("metrics_json") or "{}") if "metrics_json" in trial.keys() else {}
+            trial["events"] = [self._run_event_dict(row) for row in self._conn.execute("SELECT * FROM run_events WHERE trial_id=? ORDER BY seq", (trial["trial_id"],)).fetchall()]
+            trial["artifacts"] = [self._run_artifact_dict(row) for row in self._conn.execute("SELECT * FROM run_artifacts WHERE trial_id=? ORDER BY created_at,artifact_id", (trial["trial_id"],)).fetchall()]
+        work["candidates"] = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT * FROM candidates WHERE work_id=? ORDER BY rowid", (work_id,)
+            )
+        ]
+        for candidate in work["candidates"]:
+            self._decode_candidate(candidate)
+        work["evidence"] = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT * FROM evidence WHERE work_id=? ORDER BY rowid", (work_id,)
+            )
+        ]
+        for evidence in work["evidence"]:
+            evidence["payload"] = json.loads(evidence.pop("payload_json"))
+            if evidence["digest"] != digest_json(evidence["payload"]):
+                raise StoreError("记录与存档摘要不一致。")
+            evidence["trusted"] = bool(evidence["trusted"])
+        work["approvals"] = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT * FROM approvals WHERE work_id=? ORDER BY rowid", (work_id,)
+            )
+        ]
+        work["steps"] = [
+            dict(row)
+            for row in self._conn.execute(
+                "SELECT version,phase,elapsed_ms FROM step_times WHERE work_id=? ORDER BY version",
+                (work_id,),
+            )
+        ]
+        work["verification"] = next(
+            (
+                e["payload"]
+                for e in reversed(work["evidence"])
+                if e["kind"] == "verification" and e["payload"]["passed"]
+            ),
+            None,
+        )
+        from .workflow import calls
+
+        work["calls"] = calls(work)
+        return work
+
+    def list_works(self, team_id: str = "default") -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT work_id FROM works WHERE team_id=? ORDER BY updated_at DESC", (team_id,)
+        ).fetchall()
+        return [self.get_work(row["work_id"]) for row in rows]
+
+    def edit_draft(self, wid, version, title, objective, budget):
+        if not all(isinstance(s, str) and s.strip() for s in (title, objective)):
+            raise StoreError("请填写任务名称与目标。")
+        if (
+            self._conn.execute(
+                "UPDATE works SET title=?,objective=?,max_trials=?,version=version+1,updated_at=? WHERE work_id=? AND version=? AND status='draft'",
+                (title.strip(), objective.strip(), budget, utc_now(), wid, version),
+            ).rowcount
+            != 1
+        ):
+            raise StoreError("合同已变更，请重新审阅。")
+
+    def save_draft(self, wid, spec, preview):
+        self._conn.execute(
+            "INSERT OR REPLACE INTO drafts VALUES (?,?,?,?)",
+            (wid, canonical_json(spec), canonical_json(preview.to_dict()), preview.digest),
+        )
+        return self.get_work(wid)
+
+    def freeze_contract(self, work_id: str, contract: WorkContract) -> dict[str, Any]:
+        if contract.work_id != work_id:
+            raise StoreError("contract work id mismatch")
+        contract_json = canonical_json(contract.to_dict())
+        with self.write():
+            row = self._conn.execute(
+                "SELECT status, contract_digest, version FROM works WHERE work_id=?", (work_id,)
+            ).fetchone()
+            if not row:
+                raise StoreError(f"work not found: {work_id}")
+            if row["status"] != WorkStatus.DRAFT.value:
+                if row["contract_digest"] == contract.digest:
+                    return self.get_work(work_id)
+                raise StoreError("contract is already frozen")
+            version = int(row["version"]) + 1
+            self._conn.execute(
+                "UPDATE works SET status=?, contract_json=?, contract_digest=?, base_revision=?, max_trials=?, version=?, updated_at=? WHERE work_id=?",
+                (
+                    WorkStatus.CONTRACT_FROZEN.value,
+                    contract_json,
+                    contract.digest,
+                    contract.base_revision,
+                    contract.budget["maxTrials"],
+                    version,
+                    utc_now(),
+                    work_id,
+                ),
+            )
+            self._audit(
+                self._conn,
+                "work",
+                work_id,
+                "contract.frozen",
+                {"contractDigest": contract.digest},
+                version,
+            )
+        return self.get_work(work_id)
+
+    def update_work_status(
+        self, work_id: str, status: WorkStatus, *, expected: Iterable[WorkStatus] = ()
+    ) -> dict[str, Any]:
+        with self.write():
+            row = self._conn.execute(
+                "SELECT status, version FROM works WHERE work_id=?", (work_id,)
+            ).fetchone()
+            if not row:
+                raise StoreError(f"work not found: {work_id}")
+            if expected and row["status"] not in {item.value for item in expected}:
+                raise StoreError(
+                    f"invalid work state transition from {row['status']} to {status.value}"
+                )
+            version = int(row["version"]) + 1
+            self._conn.execute(
+                "UPDATE works SET status=?, version=?, updated_at=? WHERE work_id=?",
+                (status.value, version, utc_now(), work_id),
+            )
+            self._audit(
+                self._conn, "work", work_id, "work.status", {"status": status.value}, version
+            )
+            work = self.get_work(work_id)
+            if status.value in ("waiting_approval", "no_winner", "archived", "exported"):
+                from . import regression
+                from .learning import learn
+                from .packed.campaign import PROFILE
+
+                contract = work.get("contract") or {}
+                if contract.get("execution_profile_id") in (*regression.PROFILES, PROFILE):
+                    learn(self, work["team_id"], work)
+            return work
+
+    def set_search_generation(self, work_id: str, generation: int, trials_used: int) -> None:
+        with self.write():
+            self._conn.execute(
+                "UPDATE works SET search_generation=?, trials_used=?, updated_at=? WHERE work_id=?",
+                (generation, trials_used, utc_now(), work_id),
+            )
+
+    def add_candidate(
+        self, candidate: CandidateSpec, status: CandidateStatus = CandidateStatus.ADMITTED
+    ) -> dict[str, Any]:
+        if candidate.contract_digest != (self.get_work(candidate.work_id).get("contract_digest")):
+            raise StoreError("candidate contract digest mismatch")
+        now = utc_now()
+        with self.write():
+            try:
+                self._conn.execute(
+                    "INSERT INTO candidates(candidate_id, work_id, digest, status, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        candidate.candidate_id,
+                        candidate.work_id,
+                        candidate.digest,
+                        status.value,
+                        canonical_json(candidate.to_dict()),
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StoreError(f"candidate admission conflict: {candidate.candidate_id}") from exc
+        return self.get_candidate(candidate.candidate_id)
+
+    def get_candidate(self, candidate_id: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM candidates WHERE candidate_id=?", (candidate_id,)
+        ).fetchone()
+        if not row:
+            raise StoreError(f"candidate not found: {candidate_id}")
+        result = dict(row)
+        self._decode_candidate(result)
+        return result
+
+    @staticmethod
+    def _decode_candidate(candidate):
+        spec = json.loads(candidate.pop("payload_json"))
+        if (
+            candidate["digest"] != digest_json(spec)
+            or candidate["work_id"] != spec["work_id"]
+            or candidate["candidate_id"] != spec["candidate_id"]
+        ):
+            raise StoreError("候选与存档摘要不一致。")
+        candidate.update(
+            payload=spec["payload"], contractDigest=spec["contract_digest"], kind=spec["kind"]
+        )
+
+    def create_trial(self, work_id: str, candidate_id: str, generation: int, metadata: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        now = utc_now()
+        trial_id = self._id("trial")
+        candidate = self.get_candidate(candidate_id)
+        source = candidate.get("payload") if isinstance(candidate.get("payload"), dict) else {}
+        metadata = self._public(dict(metadata or {}))
+        bot_id = metadata.get("botId") or source.get("botId")
+        bot_version = metadata.get("botVersion") or source.get("botVersion")
+        executor = metadata.get("executor") or source.get("executor") or ("agent" if bot_id else "code")
+        parent = metadata.get("parentInvocationId") or source.get("parentInvocationId")
+        config_ref = metadata.get("configSnapshotRef") or source.get("configSnapshotRef")
+        with self.write():
+            self._conn.execute(
+                "INSERT INTO trials(trial_id, work_id, candidate_id, status, generation, metadata_json, bot_id, bot_version, executor, parent_invocation_id, config_snapshot_ref, started_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    trial_id,
+                    work_id,
+                    candidate_id,
+                    TrialStatus.RUNNING.value,
+                    generation,
+                    canonical_json(metadata), bot_id, bot_version, executor, parent, config_ref,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            self.append_run_event(trial_id, {"eventId": f"{trial_id}:created", "eventType": "run_created", "actor": "system", "botId": bot_id, "botVersion": bot_version, "data": {"generation": generation}})
+        return self.get_trial(trial_id)
+
+    def get_trial(self, trial_id: str) -> dict[str, Any]:
+        row, _ = self._trial_work(trial_id)
+        result = dict(row)
+        result["result"] = (
+            json.loads(result.pop("result_json")) if result.get("result_json") else None
+        )
+        result["runId"] = trial_id
+        result["bot"] = self._run_bot(row)
+        result["metrics"] = json.loads(result.get("metrics_json") or "{}")
+        result["events"] = [self._run_event_dict(item) for item in self._conn.execute("SELECT * FROM run_events WHERE trial_id=? ORDER BY seq", (trial_id,)).fetchall()]
+        result["artifacts"] = [self._run_artifact_dict(item) for item in self._conn.execute("SELECT * FROM run_artifacts WHERE trial_id=? ORDER BY created_at,artifact_id", (trial_id,)).fetchall()]
+        return result
+
+    def get_run(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        row, work = self._trial_work(run_id, team_id)
+        result = self.get_trial(run_id)
+        result.update({"workId": work["work_id"], "teamId": work["team_id"], "status": row["status"], "createdAt": row["created_at"], "startedAt": row["started_at"], "finishedAt": row["finished_at"], "updatedAt": row["updated_at"]})
+        return result
+
+    def list_runs(self, work_id: str, team_id: str | None = None) -> list[dict[str, Any]]:
+        work = self._conn.execute("SELECT * FROM works WHERE work_id=?", (work_id,)).fetchone()
+        if not work or (team_id is not None and work["team_id"] != team_id):
+            raise StoreError("work not found")
+        return [self.get_run(row["trial_id"], team_id) for row in self._conn.execute("SELECT trial_id FROM trials WHERE work_id=? ORDER BY created_at", (work_id,)).fetchall()]
+
+    def save_run_metadata(self, run_id: str, payload: Mapping[str, Any], team_id: str | None = None) -> dict[str, Any]:
+        row, _ = self._trial_work(run_id, team_id)
+        data = self._public(dict(payload))
+        bot = data.get("bot") if isinstance(data.get("bot"), Mapping) else data
+        metadata = json.loads(row["metadata_json"] or "{}")
+        if isinstance(data.get("metadata"), Mapping):
+            metadata.update(data["metadata"])
+        bot_id = bot.get("botId", row["bot_id"])
+        bot_version = bot.get("botVersion", row["bot_version"])
+        executor = bot.get("executor", row["executor"] or ("agent" if bot_id else "code"))
+        parent = bot.get("parentInvocationId", row["parent_invocation_id"])
+        config_ref = bot.get("configSnapshotRef", row["config_snapshot_ref"])
+        if executor == "code":
+            bot_id = bot_version = parent = config_ref = None
+        with self.write():
+            self._conn.execute("UPDATE trials SET metadata_json=?,bot_id=?,bot_version=?,executor=?,parent_invocation_id=?,config_snapshot_ref=?,updated_at=? WHERE trial_id=?", (canonical_json(metadata), bot_id, bot_version, executor, parent, config_ref, utc_now(), run_id))
+        return self.get_run(run_id, team_id)
+
+    def append_run_event(self, run_id: str, payload: Mapping[str, Any], team_id: str | None = None) -> dict[str, Any]:
+        row, work = self._trial_work(run_id, team_id)
+        event_id = str(payload.get("eventId") or payload.get("id") or "").strip()
+        if not event_id:
+            raise StoreError("eventId is required")
+        existing = self._conn.execute("SELECT * FROM run_events WHERE event_id=? AND trial_id=?", (event_id, run_id)).fetchone()
+        if existing:
+            return self._run_event_dict(existing)
+        raw = payload.get("data") if isinstance(payload.get("data"), Mapping) else payload.get("payload", {})
+        if not isinstance(raw, Mapping):
+            raise StoreError("event data must be an object")
+        event_type = str(payload.get("eventType") or payload.get("type") or "bot_event")
+        with self.write():
+            seq = int(self._conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM run_events WHERE trial_id=?", (run_id,)).fetchone()[0])
+            self._conn.execute("INSERT INTO run_events(event_id,trial_id,work_id,seq,event_type,bot_id,bot_version,invocation_id,parent_invocation_id,actor,data_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (event_id, run_id, work["work_id"], seq, event_type, payload.get("botId") or row["bot_id"], payload.get("botVersion") or row["bot_version"], payload.get("invocationId"), payload.get("parentInvocationId") or row["parent_invocation_id"], str(payload.get("actor") or "system"), canonical_json(self._public(dict(raw))), utc_now()))
+            self._audit(self._conn, "run", run_id, event_type, {"eventId": event_id, "seq": seq, "actor": payload.get("actor") or "system"}, seq)
+        return self._run_event_dict(self._conn.execute("SELECT * FROM run_events WHERE event_id=? AND trial_id=?", (event_id, run_id)).fetchone())
+
+    def get_run_events(self, run_id: str, after_seq: int = 0, limit: int = 100, team_id: str | None = None) -> dict[str, Any]:
+        self._trial_work(run_id, team_id)
+        safe_limit = max(1, min(int(limit), 500))
+        after = max(0, int(after_seq))
+        rows = self._conn.execute("SELECT * FROM run_events WHERE trial_id=? AND seq>? ORDER BY seq LIMIT ?", (run_id, after, safe_limit + 1)).fetchall()
+        events = rows[:safe_limit]
+        return {"runId": run_id, "events": [self._run_event_dict(row) for row in events], "afterSeq": after, "nextSeq": events[-1]["seq"] if events else after, "hasMore": len(rows) > safe_limit, "limit": safe_limit}
+
+    def update_run_metrics(self, run_id: str, payload: Mapping[str, Any], team_id: str | None = None) -> dict[str, Any]:
+        row, _ = self._trial_work(run_id, team_id)
+        metrics = payload.get("metrics") if isinstance(payload.get("metrics"), Mapping) else payload
+        merged = json.loads(row["metrics_json"] or "{}")
+        merged.update(self._public(dict(metrics)))
+        if merged.get("baseline_ratio") is None and merged.get("e2e_time_ms") and merged.get("baseline_e2e_time_ms"):
+            merged["baseline_ratio"] = merged["baseline_e2e_time_ms"] / merged["e2e_time_ms"]
+        with self.write():
+            self._conn.execute("UPDATE trials SET metrics_json=?,updated_at=? WHERE trial_id=?", (canonical_json(merged), utc_now(), run_id))
+        return {"runId": run_id, "metrics": merged}
+
+    def bot_activity(self, team_id: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT bot_id, bot_version, COUNT(*) AS runs FROM trials t JOIN works w ON w.work_id=t.work_id WHERE bot_id IS NOT NULL"
+        args = []
+        if team_id is not None:
+            query += " AND w.team_id=?"
+            args.append(team_id)
+        query += " GROUP BY bot_id, bot_version ORDER BY bot_id, bot_version"
+        return [{"botId": row["bot_id"], "botVersion": row["bot_version"], "runs": row["runs"]} for row in self._conn.execute(query, args)]
+
+    def register_run_artifact(self, run_id: str, payload: Mapping[str, Any], team_id: str | None = None) -> dict[str, Any]:
+        _, work = self._trial_work(run_id, team_id)
+        name = str(payload.get("name") or payload.get("path") or "").strip()
+        uri = str(payload.get("uri") or payload.get("url") or payload.get("path") or "").strip()
+        if not name or not uri:
+            raise StoreError("artifact name and uri are required")
+        artifact_id = str(payload.get("artifactId") or payload.get("id") or self._id("artifact"))
+        existing = self._conn.execute("SELECT * FROM run_artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
+        if existing:
+            if existing["trial_id"] != run_id:
+                raise StoreError("artifactId belongs to another run")
+            return self._run_artifact_dict(existing)
+        content = payload.get("content")
+        if isinstance(content, (dict, list)):
+            content = canonical_json(self._public(content))
+        elif content is not None:
+            content = str(content)
+        encoded = content.encode("utf-8") if content is not None else None
+        with self.write():
+            self._conn.execute("INSERT INTO run_artifacts(artifact_id,trial_id,work_id,name,uri,content_type,byte_size,sha256,shared,metadata_json,content_text,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (artifact_id, run_id, work["work_id"], name, uri, str(payload.get("contentType") or "application/octet-stream"), payload.get("byteSize") if payload.get("byteSize") is not None else (len(encoded) if encoded is not None else None), payload.get("sha256") or (hashlib.sha256(encoded).hexdigest() if encoded is not None else None), int(bool(payload.get("shared", False))), canonical_json(self._public(dict(payload.get("metadata") or {}))), content, utc_now()))
+        return self._run_artifact_dict(self._conn.execute("SELECT * FROM run_artifacts WHERE artifact_id=?", (artifact_id,)).fetchone())
+
+    def get_run_artifacts(self, run_id: str, team_id: str | None = None) -> list[dict[str, Any]]:
+        self._trial_work(run_id, team_id)
+        return [self._run_artifact_dict(row) for row in self._conn.execute("SELECT * FROM run_artifacts WHERE trial_id=? ORDER BY created_at,artifact_id", (run_id,)).fetchall()]
+
+    def get_artifact(self, artifact_id: str, team_id: str | None = None) -> dict[str, Any]:
+        row = self._conn.execute("SELECT a.*, w.team_id FROM run_artifacts a JOIN works w ON w.work_id=a.work_id WHERE a.artifact_id=?", (artifact_id,)).fetchone()
+        if not row or (team_id is not None and row["team_id"] != team_id):
+            raise StoreError("artifact not found")
+        return self._run_artifact_dict(row)
+
+    def get_run_artifact(self, run_id: str, artifact_id: str, team_id: str | None = None) -> dict[str, Any]:
+        artifact = self.get_artifact(artifact_id, team_id)
+        if artifact["runId"] != run_id:
+            raise StoreError("artifact not found")
+        return artifact
+
+    def compare_runs(self, run_ids: list[str], team_id: str | None = None) -> dict[str, Any]:
+        runs = [self.get_run(run_id, team_id) for run_id in run_ids]
+        groups = {}
+        for run in runs:
+            metrics = run.get("metrics") or {}
+            key = tuple(
+                metrics.get(k)
+                for k in ("kernel", "shape", "dtype", "hardware", "measurement_basis", "baseline_version")
+            )
+            groups.setdefault(key, []).append({"runId": run["runId"], "metrics": metrics})
+        return {"runs": runs, "groups": [{"kernel": k[0], "shape": k[1], "dtype": k[2], "hardware": k[3], "measurementBasis": k[4], "baselineVersion": k[5], "runs": v} for k, v in groups.items()]}
+
+    def set_trial_result(
+        self,
+        trial_id: str,
+        *,
+        status: TrialStatus,
+        result: Mapping[str, Any] | None = None,
+        failure_reason: str | None = None,
+        receipt_digest: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        metrics = result.get("metrics", {}) if isinstance(result, Mapping) and isinstance(result.get("metrics", {}), Mapping) else {}
+        with self.write():
+            row = self._conn.execute(
+                "SELECT status, generation FROM trials WHERE trial_id=?", (trial_id,)
+            ).fetchone()
+            if not row:
+                raise StoreError(f"trial not found: {trial_id}")
+            if row["status"] != TrialStatus.RUNNING or status not in (
+                TrialStatus.MEASURED,
+                TrialStatus.FAILED,
+            ):
+                raise StoreError("试验已经结束或目标状态无效。")
+            self._conn.execute(
+                "UPDATE trials SET status=?, result_json=?, metrics_json=?, failure_reason=?, trusted_receipt_digest=?, started_at=COALESCE(started_at, ?), finished_at=?, updated_at=? WHERE trial_id=?",
+                (
+                    status.value,
+                    canonical_json(result) if result is not None else None,
+                    canonical_json(self._public(dict(metrics))),
+                    failure_reason,
+                    receipt_digest,
+                    now,
+                    now,
+                    now,
+                    trial_id,
+                ),
+            )
+            self.append_run_event(trial_id, {"eventId": f"{trial_id}:finished:{status.value}", "eventType": "run_finished", "actor": "system", "data": {"status": status.value, "metrics": self._public(dict(metrics))}})
+        return self.get_trial(trial_id)
+
+    def add_evidence(
+        self,
+        work_id: str,
+        kind: EvidenceKind | str,
+        payload: Mapping[str, Any],
+        *,
+        trusted: bool,
+        trial_id: str | None = None,
+    ) -> dict[str, Any]:
+        evidence_id = self._id("evi")
+        digest = digest_json(payload)
+        with self.write():
+            self._conn.execute(
+                "INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    evidence_id,
+                    work_id,
+                    trial_id,
+                    str(kind),
+                    int(trusted),
+                    digest,
+                    canonical_json(payload),
+                    utc_now(),
+                ),
+            )
+            if trial_id and str(kind) in (
+                EvidenceKind.MEASUREMENT.value,
+                EvidenceKind.VERIFICATION.value,
+            ):
+                document = {
+                    "evidenceId": evidence_id,
+                    "workId": work_id,
+                    "trialId": trial_id,
+                    "kind": str(kind),
+                    "trusted": bool(trusted),
+                    "digest": digest,
+                    "payload": self._public(dict(payload)),
+                }
+                content = canonical_json(document)
+                artifact_id = f"artifact_{evidence_id}"
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO run_artifacts(artifact_id,trial_id,work_id,name,uri,content_type,byte_size,sha256,shared,metadata_json,content_text,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        artifact_id,
+                        trial_id,
+                        work_id,
+                        f"{kind}-report.json",
+                        f"inline://{artifact_id}",
+                        "application/json",
+                        len(content.encode("utf-8")),
+                        hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                        1,
+                        canonical_json({"evidenceId": evidence_id, "kind": str(kind), "digest": digest}),
+                        content,
+                        utc_now(),
+                    ),
+                )
+        return {
+            "evidenceId": evidence_id,
+            "workId": work_id,
+            "trialId": trial_id,
+            "kind": str(kind),
+            "trusted": trusted,
+            "digest": digest,
+            "payload": dict(payload),
+        }
+
+    def add_approval(
+        self, work_id: str, candidate_id: str, approved_by: str, expires_at: str | None = None
+    ) -> dict[str, Any]:
+        approval_id = self._id("approval")
+        with self.write():
+            work = self.get_work(work_id)
+            winner = work["verification"]
+            if (
+                work["status"] != WorkStatus.WAITING_APPROVAL
+                or not winner
+                or winner["candidateId"] != candidate_id
+                or self.get_candidate(candidate_id)["work_id"] != work_id
+                or work["approvals"]
+            ):
+                raise StoreError("只能确认当前 Work 尚未确认的复测结果。")
+            version = work["version"] + 1
+            self._conn.execute(
+                "INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    approval_id,
+                    work_id,
+                    candidate_id,
+                    "approved",
+                    approved_by,
+                    expires_at,
+                    utc_now(),
+                ),
+            )
+            self._conn.execute(
+                "UPDATE works SET version=?, updated_at=? WHERE work_id=?",
+                (version, utc_now(), work_id),
+            )
+            self._audit(
+                self._conn,
+                "work",
+                work_id,
+                "work.approved",
+                {"candidateId": candidate_id, "approvalId": approval_id},
+                version,
+            )
+        return dict(
+            self._conn.execute(
+                "SELECT * FROM approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        )
+
+    def get_approved_candidate(self, work_id: str, candidate_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM approvals WHERE work_id=? AND candidate_id=? AND status='approved' AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))",
+            (work_id, candidate_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def promote_experience(
+        self, work_id: str, candidate_id: str, scope: Mapping[str, Any], outcome: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        exp_id = self._id("exp")
+        with self.write():
+            work = self.get_work(work_id)
+            if work["status"] != WorkStatus.WAITING_APPROVAL or not self.get_approved_candidate(
+                work_id, candidate_id
+            ):
+                raise StoreError("approval required for this candidate")
+            candidate = self.get_candidate(candidate_id)
+            if (
+                candidate["work_id"] != work_id
+                or candidate["digest"] != outcome.get("candidateDigest")
+                or outcome.get("config") != candidate["payload"]["config"]
+                or outcome.get("verification") != work["verification"]
+            ):
+                raise StoreError("经验必须与原始配置和复测结果一致。")
+            status = (
+                "local_cpu" if work["contract"]["workload"]["hardware"] == "cpu" else "simulated"
+            )
+            self._conn.execute(
+                "INSERT INTO experiences VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    exp_id,
+                    work["team_id"],
+                    work_id,
+                    status,
+                    canonical_json(scope),
+                    canonical_json(outcome),
+                    utc_now(),
+                ),
+            )
+        return {
+            "experienceId": exp_id,
+            "teamId": work["team_id"],
+            "workId": work_id,
+            "status": status,
+            "scope": dict(scope),
+            "outcome": dict(outcome),
+        }
+
+    def list_experiences(self, team_id: str = "default") -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM experiences WHERE team_id=? ORDER BY created_at DESC", (team_id,)
+        ).fetchall()
+        result = []
+        for row in rows:
+            result.append(
+                {
+                    **dict(row),
+                    "scope": json.loads(row["scope_json"]),
+                    "outcome": json.loads(row["outcome_json"]),
+                }
+            )
+        return result
+
+    def overview(self, team_id: str = "default") -> dict[str, Any]:
+        works = self.list_works(team_id)
+        return {
+            "teamId": team_id,
+            "activeWorks": [
+                w
+                for w in works
+                if w["status"]
+                not in {
+                    WorkStatus.ARCHIVED.value,
+                    WorkStatus.EXPORTED.value,
+                    WorkStatus.NO_WINNER.value,
+                }
+            ],
+            "recentWorks": works,
+            "experienceCount": len(self.list_experiences(team_id)),
+            "runtime": {"authority": "local-sqlite", "mode": "local"},
+        }

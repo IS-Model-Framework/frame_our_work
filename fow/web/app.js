@@ -1,0 +1,1149 @@
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const content = $("#content"),
+  dialog = $("#dialog");
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+
+document.querySelectorAll("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
+
+function syncThemeToggle() {
+  const toggle = $(".theme-toggle");
+  if (!toggle) return;
+  const dark = document.documentElement.dataset.theme === "dark";
+  toggle.innerHTML = `${icon(dark ? "sun" : "moon")}<span class="theme-label">${dark ? "浅色模式" : "深色模式"}</span>`;
+  toggle.setAttribute("aria-pressed", String(dark));
+}
+syncThemeToggle();
+
+const ui = {
+  view: "home",
+  id: null,
+  tab: "trace",
+  selected: null,
+  works: [],
+  assets: [],
+  bots: [],
+  botActivity: null,
+  compareData: null,
+  runLive: {},
+  runEventFilter: "all",
+  busy: false,
+  busyScopes: new Set(),
+  running: null,
+  operations: [],
+  opsFilter: "all",
+  attentionOnly: false,
+  model: null,
+  parent: null,
+  serverSession: null,
+  devMode: false,
+  monitorPanel: "kernels",
+  skyDashboard: null,
+};
+const CPU = "numpy-attention-v1",
+  SIM = "pallas-sim-v2";
+const titles = {
+  settings: "设置",
+  home: "全部任务",
+  bots: "Bot 库",
+  templates: "模板",
+  monitor: "监控中心",
+  library: "经验库",
+  new: "新建任务",
+};
+const statuses = {
+  exported: "已写入分支",
+  draft: "待审合同",
+  contract_frozen: "待运行",
+  baseline_ready: "基线就绪",
+  searching: "已暂停",
+  verifying: "待复测",
+  waiting_approval: "待确认",
+  archived: "已归档",
+  no_winner: "未达标",
+};
+const sources = {
+  seed: "初始探索",
+  feedback: "邻域搜索",
+  experience_candidate: "历史经验",
+  external: "外部提案",
+};
+const kinds = {
+  lowering: "离线 TPU lowering",
+  pool_unavailable: "共享池不可达",
+  regression: "离线回归",
+  regression_check: "独立复跑",
+  model_call: "模型调用",
+  dispatch: "TPU 作业",
+  shortlist: "复测入选",
+  branch_export: "分支写入",
+  environment: "检查环境",
+  baseline: "建立基线",
+  search_decision: "选择策略",
+  measurement: "测量通过",
+  failure: "测量失败",
+  verification: "重新验证",
+  approval: "确认归档",
+  interrupted: "执行中断",
+};
+const names = {
+  tile: "分块行数",
+  pack: "连续布局",
+  inplace: "原地计算",
+  columns: "投影列宽",
+  fuse: "分块投影",
+  pipeline: "流水级数",
+  prefetch: "预取深度",
+};
+const byId = (id) => ui.works.find((w) => w.work_id === id);
+const current = () => byId(ui.id);
+const cpu = (w) => w.contract?.execution_profile_id === CPU;
+const parent = (w) => w.contract?.workload.parent;
+const profile = (w) =>
+  isLlo(w)
+    ? groupOf(w) === ADAPT
+      ? "JAX 兼容"
+      : "LLOScope"
+    : isFlex(w)
+      ? "TPU v6e-1"
+      : !w.contract
+        ? "未冻结"
+        : cpu(w)
+          ? "CPU 实测"
+          : "Pallas 模拟";
+const mode = (w) =>
+  isFlex(w)
+    ? "Flex · Packed16"
+    : cpu(w)
+      ? parent(w)
+        ? "Attention + 输出投影"
+        : "Attention"
+      : "Attention · BF16";
+const phase = (w) =>
+  isFlex(w)
+    ? { unknown: "待核对", prepared: "待提交", queued: "等待同步" }[ev(w, "dispatch").at(-1)?.state] ||
+      (w.status === "searching" ? "待下一轮" : statuses[w.status])
+    : ui.running === w.work_id && runnable(w)
+      ? "运行中"
+      : w.approvals.length && w.status === "waiting_approval"
+        ? "待归档"
+        : statuses[w.status];
+const label = (w) =>
+  `<span class="status ${ui.running === w.work_id ? "running" : w.status}">${esc(phase(w))}</span>`;
+const evidencePayload = (payload) =>
+  payload && typeof payload === "object" ? payload : {};
+const ev = (w, k) =>
+  w.evidence.filter((e) => e.kind === k).map((e) => evidencePayload(e.payload));
+const fmt = (n, places = 3) => (Number.isFinite(n) ? n.toFixed(places) : "—");
+const ms = (n) => (n == null ? "—" : `${fmt(n)} ms`);
+const pct = (n) => `${Number((100 * n).toFixed(2))}%`;
+const change = (base, value) =>
+  value == null ? "—" : value > base ? `增加 ${pct(value / base - 1)}` : `降低 ${pct(1 - value / base)}`;
+const date = (s) =>
+  new Date(s).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+const time = (s) => new Date(s).toLocaleTimeString("zh-CN", { hour12: false });
+const tag = (i) => `#${String(i + 1).padStart(2, "0")}`;
+const config = (c) =>
+  Object.entries(c)
+    .map(([k, v]) => `${esc(k)}=${esc(v)}`)
+    .join("  ");
+const json = (value) => esc(JSON.stringify(value, null, 2));
+const link = (id, text) => `<button class="link" data-id="${esc(id)}">${esc(text)}</button>`;
+const btn = (action, text, ic = "", cls = "") =>
+  `<button class="${cls}" data-action="${action}">${ic ? icon(ic) : ""}${esc(text)}</button>`;
+const runnable = (w) =>
+  ["contract_frozen", "baseline_ready", "searching", "verifying"].includes(w.status) &&
+  [CPU, SIM, FLEX, LLO, ADAPT].includes(w.contract?.execution_profile_id);
+const proposalReady = (w) =>
+  w.status === "baseline_ready" || (w.status === "searching" && w.trials.length === w.candidates.length);
+
+function rowsFor(w) {
+  const decisions = ev(w, "search_decision"),
+    reports = ev(w, "verification");
+  return w.candidates.map((c, i) => {
+    const match = (item) => item.candidate_id === c.candidate_id;
+    const trial = w.trials.find(match),
+      decision = decisions.find((d) => d.selected.includes(c.candidate_id));
+    const report = reports.find((v) => v.candidateId === c.candidate_id);
+    return {
+      i,
+      c,
+      trial,
+      report,
+      decision,
+      round: decision?.generation ?? trial?.generation,
+      tag: tag(i),
+      won: !!report?.passed,
+      ms: trial?.status === "measured" ? trial.result.metrics.latencyMs : null,
+      failed: trial?.status === "failed",
+    };
+  });
+}
+
+async function api(path, body) {
+  const opts =
+    body === undefined
+      ? {}
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await fetch((ui.devMode ? "/api/dev" : "/api/v2") + path, opts);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { status: response.status, devAvailable: data.devAvailable });
+  return data;
+}
+
+function showError(e) {
+  const box = dialog.open ? $("#modal-error") : $("#error");
+  box.hidden = false;
+  box.textContent = e.message;
+  box.focus();
+}
+
+function showLoadError(e) {
+  const box = $("#content");
+  const message = e.message || "本机服务暂时不可用。";
+  box.innerHTML = `<section class="page empty load-error" role="alert" tabindex="-1"><h1>无法读取本机任务</h1><p class="sub">${esc(message)}</p><button class="primary" data-action="refresh">重试 ${icon("refresh")}</button></section>`;
+  $("#error").hidden = true;
+  $("#notice").textContent = message;
+  box.querySelector('[data-action="refresh"]')?.focus();
+}
+
+function isNonBlockingControl(source) {
+  if (!source) return false;
+  const d = source.dataset || {};
+  return Boolean(
+    d.view ||
+      d.id ||
+      d.tab ||
+      d.select != null ||
+      d.trial != null ||
+      d.opsFilter ||
+      d.botDomain ||
+      d.botMode ||
+      d.botSelect ||
+      d.evFilter ||
+      d.tplMode ||
+      d.tplStage ||
+      d.template ||
+      d.templateVersion ||
+      d.monitorGroup != null ||
+      d.monitorPanel != null ||
+      d.monitorRun != null ||
+      d.node ||
+      d.fold ||
+      d.owner ||
+      d.kind ||
+      d.source ||
+      d.testModel != null ||
+      d.zoom != null ||
+      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all"].includes(
+        d.action,
+      ),
+  );
+}
+
+async function action(fn, source = null) {
+  if (isNonBlockingControl(source)) {
+    try {
+      await fn();
+    } catch (e) {
+      showError(e);
+    }
+    return;
+  }
+  const scopeKey = source
+    ? source.dataset.action || source.dataset.llo || source.dataset.gateApprove || "scoped-btn"
+    : "background";
+  if (source?.dataset.scopedBusy === "1" || (scopeKey !== "background" && ui.busyScopes.has(scopeKey))) {
+    return;
+  }
+  ui.busyScopes.add(scopeKey);
+  if (source) {
+    source.dataset.scopedBusy = "1";
+    source.disabled = true;
+    source.setAttribute("aria-busy", "true");
+    source.dataset.busyLabel = source.innerHTML;
+    source.innerHTML = "处理中…";
+  }
+  $("#notice").textContent = "正在处理，请稍候。";
+  $("#error").hidden = true;
+  if ($("#modal-error")) $("#modal-error").hidden = true;
+  try {
+    await fn();
+  } catch (e) {
+    if (document.body.classList.contains("sign-in") && $(".login-card .sub"))
+      $(".login-card .sub").textContent = e.message;
+    else showError(e);
+  } finally {
+    ui.busyScopes.delete(scopeKey);
+    if (source) {
+      delete source.dataset.scopedBusy;
+      source.disabled = false;
+      source.removeAttribute("aria-busy");
+      if (source.dataset.busyLabel) source.innerHTML = source.dataset.busyLabel;
+    }
+  }
+}
+
+function navigate(view, id = null, parentId = null) {
+  Object.assign(ui, {
+    view,
+    zoom: null,
+    id,
+    node: null,
+    editing: null,
+    parent: parentId,
+    tab: "trace",
+    selected: null,
+  });
+  render();
+  window.scrollTo(0, 0);
+}
+
+function shell() {
+  const w = current();
+  $("#crumb").innerHTML =
+    ui.view === "detail"
+      ? `<button data-view="home">全部任务</button>${icon("right")}<span>${esc(w.title)}</span>`
+      : `工作台 ${icon("right")} <span>${titles[ui.view]}</span>`;
+  $("#tools").innerHTML =
+    ui.view === "detail" && !w.teamRecord
+      ? `${w.contract && [FLEX, LLO, ADAPT].includes(groupOf(w)) ? btn("result", "验收产物", "download", "plain") : ""}${btn("manifest", "导出运行记录", "json", "plain")}<span class="profile ${cpu(w) || isFlex(w) || isLlo(w) ? "" : "sim"}">${profileIcon(groupOf(w))}${profile(w)}</span>`
+      : "";
+  document
+    .querySelectorAll(".sidebar [data-view]")
+    .forEach((b) => b.classList.toggle("active", b.dataset.view === ui.view));
+  $("#recent").innerHTML = ui.works.length
+    ? `<h3>最近任务</h3>${ui.works
+        .slice(0, 8)
+        .map(
+          (item) =>
+            `<button title="${esc(item.title)}" data-id="${item.work_id}" class="${ui.id === item.work_id ? "active" : ""}"><i class="dot ${item.work_id === ui.running ? "running" : item.status}"></i><span>${esc(item.title)}</span></button>`,
+        )
+        .join("")}`
+    : "";
+  $("#local").innerHTML = ui.team
+    ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
+    : ui.devMode
+      ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v0.11.0</small></div>`;
+  syncThemeToggle();
+}
+
+let timer,
+  requestId = 0;
+function applyOverview(overview) {
+  ui.team = overview.team;
+  ui.works = overview.recentWorks;
+  if (ui.team) {
+    document.body.classList.toggle("reader", ui.team.principal.role === "reader");
+    const local = new Set(ui.works.map((w) => w.work_id));
+    for (const r of ui.team.records)
+      if (r.kind === "work" && !local.has(r.id)) {
+        ui.works.push({
+          work_id: r.id,
+          title: r.title,
+          status: r.status,
+          created_by: r.owner,
+          updated_at: r.updated,
+          teamRecord: r,
+          evidence: [],
+          trials: [],
+          approvals: [],
+          contract: null,
+        });
+      }
+    ui.works.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+  ui.assets = overview.assets;
+  ui.operations = overview.operations || [];
+  ui.running = overview.runningId;
+}
+
+async function sync(force = false) {
+  clearTimeout(timer);
+  const request = ++requestId;
+  const prev = ui.running;
+  const before = byId(prev)?.version;
+  if (prev && !force) {
+    const progress = await api(`/works/${prev}/progress`);
+    if (request !== requestId) return;
+    ui.works = [progress.work, ...ui.works.filter((w) => w.work_id !== prev)];
+    ui.running = progress.runningId;
+  } else {
+    const overview = await api("/overview");
+    if (request !== requestId) return;
+    applyOverview(overview);
+  }
+  if (ui.view === "detail" && !current()) ui.view = "home";
+  if (force || before !== byId(prev)?.version || prev !== ui.running) {
+    if (
+      ui.view === "new" ||
+      (ui.view === "detail" && ui.id !== prev && !force && prev === ui.running)
+    )
+      shell();
+    else render();
+  }
+  if (ui.running) timer = setTimeout(poll, 300);
+}
+
+async function poll() {
+  if (ui.busy) {
+    timer = setTimeout(poll, 300);
+    return;
+  }
+  try {
+    await sync();
+    $("#error").hidden = true;
+  } catch (e) {
+    showError(e);
+    timer = setTimeout(poll, 1500);
+  }
+}
+
+function renderLogin(session) {
+  document.body.classList.add("sign-in");
+  const message =
+    session.error ||
+    (session.ready
+      ? "在系统浏览器中选择企业账号并确认，完成后会自动返回工作台。"
+      : "已连接团队服务器。管理员尚未开通钉钉登录，请在开通后刷新。");
+  const shortcut = session.devAvailable
+    ? `<div class="dev-entry"><button data-action="dev-entry">${icon("monitor")}开发快速进入</button><small>独立本地工作区，不同步团队数据</small></div>`
+    : "";
+  content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>登录 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><button class="primary" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>使用钉钉登录</button><button class="plain" data-action="retry-team">重新连接</button>${shortcut}</div></section>`;
+}
+
+async function watchTeam() {
+  try {
+    const status = await api("/server/status");
+    if (status.cursor !== ui.team?.cursor || status.error !== ui.team?.error) {
+      if (
+        !ui.busy &&
+        !dialog.open &&
+        !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)
+      ) {
+        if (["home", "library"].includes(ui.view) || current()?.teamRecord) await sync(true);
+        else if (status.error !== ui.team.error) {
+          ui.team.error = status.error;
+          shell();
+        }
+      }
+    }
+  } catch (e) {
+    if (e.status === 401) return location.reload();
+    $("#notice").textContent = e.message;
+  }
+  setTimeout(watchTeam, 1000);
+}
+
+function captureFocusSelector() {
+  const el = document.activeElement;
+  if (!el || !content.contains(el)) return null;
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  for (const attr of [
+    "data-tpl-stage-ver",
+    "data-tpl-choice",
+    "data-tpl-node",
+    "data-select",
+    "data-action",
+    "data-bot-select",
+    "name",
+  ]) {
+    const val = el.getAttribute(attr);
+    if (val != null) return `${el.tagName.toLowerCase()}[${attr}="${CSS.escape(val)}"]`;
+  }
+  return null;
+}
+
+function render() {
+  const active = document.activeElement?.dataset.action;
+  const focusSel = captureFocusSelector();
+  const prevInspectorBody = $(".stage-inspector-body");
+  const prevInspectorScroll = prevInspectorBody ? prevInspectorBody.scrollTop : null;
+  const scope = JSON.stringify([ui.view, ui.id, ui.tab, ui.kind, ui.templateProfile, ui.templateVersion, ui.tplMode]);
+  const detailKey = (el) => el.querySelector(":scope > summary")?.textContent;
+  const open = new Map([...content.querySelectorAll("details")].map((el) => [detailKey(el), el.open]));
+  const sameScope = content.dataset.scope === scope;
+  content.dataset.scope = scope;
+  const keepSelection = document.activeElement?.dataset.select;
+  shell();
+  if (ui.view === "new") return createForm();
+  if (ui.view === "bots") content.innerHTML = botsView();
+  else if (ui.view === "monitor") content.innerHTML = monitorCenterView();
+  else if (ui.view === "detail")
+    content.innerHTML = current().teamRecord
+      ? teamDetail(current().teamRecord)
+      : current().draft
+        ? draftView(current())
+        : isLlo(current())
+          ? regressionView(current())
+          : isFlex(current())
+            ? flexDetail(current())
+            : detail(current());
+  else if (ui.view === "settings") content.innerHTML = modelView();
+  else if (ui.view === "library") content.innerHTML = library();
+  else if (ui.view === "templates") content.innerHTML = templateView();
+  else content.innerHTML = home();
+  fitMap();
+  hydrateStageInspector();
+  if (ui.view === "detail" && current() && !current().teamRecord) {
+    hydrateRunLivePanels(current());
+  }
+  const nextInspectorBody = $(".stage-inspector-body");
+  if (nextInspectorBody && prevInspectorScroll != null && sameScope) {
+    nextInspectorBody.scrollTop = prevInspectorScroll;
+  }
+  if (ui.running || keepSelection != null || sameScope)
+    content.querySelectorAll("details").forEach((el) => {
+      const key = el.querySelector(":scope > summary")?.textContent;
+      if (sameScope && open.has(key)) el.open = open.get(key);
+    });
+  if (!dialog.open) {
+    if (keepSelection != null)
+      content.querySelector(`button[data-select="${keepSelection}"]`)?.focus({ preventScroll: true });
+    else if (focusSel && sameScope)
+      content.querySelector(focusSel)?.focus({ preventScroll: true });
+    else if (active)
+      content.querySelector(`[data-action="${active}"]`)?.focus({ preventScroll: true });
+  }
+}
+
+function controls(w) {
+  if (ui.running === w.work_id && runnable(w)) return btn("pause", "暂停", "pause");
+  if (runnable(w)) {
+    if (ui.running) return link(ui.running, "查看运行中的任务");
+    const start =
+      w.status === "contract_frozen"
+        ? "开始运行"
+        : w.status === "baseline_ready"
+          ? "开始搜索"
+          : "继续运行";
+    return `${proposalReady(w) ? btn("propose", "模型提案", "bolt") : ""}${btn("step", "单步", "step")}${btn("start", start, "play", "primary")}`;
+  }
+  if (w.status === "waiting_approval")
+    return w.approvals.length
+      ? btn("archive", "归档配置", "archive", "primary")
+      : btn("confirm", `确认结果 ${rowsFor(w).find((r) => r.won)?.tag}`, "check", "primary");
+  if (w.status === "archived" && cpu(w) && !parent(w))
+    return btn("inherit", "优化输出投影", "fork", "primary");
+  return btn("new", "新建对照任务", "plus");
+}
+
+function nextText(w, rows) {
+  const remaining = rows.filter((r) => !r.trial);
+  if (w.status === "contract_frozen")
+    return cpu(w) ? "下一步：校验 FP64 参考输出，测量 5 次基线。" : "下一步：检查模拟环境并生成基线。";
+  if (proposalReady(w) && ui.running === w.work_id) {
+    const route = w.contract.budget.models?.[w.search_generation ? "feedback" : "initial"];
+    if (route) return `正在请求 ${route.model}，等待第 ${w.search_generation + 1} 轮提案。`;
+  }
+  if (proposalReady(w)) return `下一步：选择第 ${w.search_generation + 1} 轮配置。可以加入模型提案。`;
+  if (remaining.length) return `下一步：测量 ${remaining[0].tag}，本轮剩余 ${remaining.length} 组。`;
+  if (w.status === "verifying")
+    return `按初测延迟由低到高复测。已检查 ${ev(w, "verification").length} 组。`;
+  if (w.status === "no_winner") return "没有候选通过全部复测条件。查看复测报告了解原因。";
+  if (w.status === "archived")
+    return `已归档 ${rows.find((r) => r.won)?.tag}。相同负载下将优先尝试该配置。`;
+  return w.approvals.length
+    ? `已确认 ${rows.find((r) => r.won)?.tag}，归档后可在相同负载下复用。`
+    : `入选的是 ${rows.find((r) => r.won)?.tag}。确认前请核对这组参数和复测结果。`;
+}
+
+function selectedRow(rows) {
+  return (
+    rows[ui.selected] ||
+    rows.find((r) => r.won) ||
+    rows.filter((r) => r.trial).at(-1) ||
+    rows[0]
+  );
+}
+
+function detail(w) {
+  if (!w.contract)
+    return `<section class="page"><h1>${esc(w.title)}</h1><p>旧版草稿未保存执行规则，请重新选择模板。</p>${btn("new", "新建任务", "plus")}</section>`;
+  const rows = rowsFor(w),
+    base = ev(w, "baseline")[0]?.latencyMs;
+  const chosen = selectedRow(rows);
+  const last = w.evidence.at(-1);
+  const activeModel =
+    proposalReady(w) &&
+    ui.running === w.work_id &&
+    w.contract.budget.models?.[w.search_generation ? "feedback" : "initial"];
+  const stageSource = parent(w);
+  const tabs = [
+    ["trace", "Bot 拓扑与实验", "fork"],
+    ["artifacts", "产物与大圆桌", "artifact"],
+    ["report", "复测报告", "shield"],
+    ["contract", "任务合同", "contract"],
+    ["events", "执行记录", "clock"],
+  ];
+  const panels = {
+    trace: () =>
+      graph(w) +
+      renderRoundtablePanel(w) +
+      trace(w, rows, chosen, base) +
+      (rows.length
+        ? `<details class="expand"><summary>${icon("fork")} 候选分支 · ${rows.length}</summary>${tree(w, rows, chosen, base)}</details>`
+        : "") +
+      renderArtifactsBrowser(w, true) +
+      usagePanel(w),
+    artifacts: () => renderRoundtablePanel(w) + renderArtifactsBrowser(w),
+    report: () => report(w, rows) + assetLinks(w),
+    contract: () => contract(w),
+    events: () => events(w, rows),
+  };
+  return `<section class="page detail">
+    <div class="heading"><div><div class="title"><h1>${esc(w.title)}</h1>${label(w)}</div><p class="objective">${esc(w.objective)}</p></div><div class="actions">${controls(w)}</div></div>
+    ${renderHumanGateBar(w)}
+    ${stageSource ? `<div class="draft-strip">${icon("fork")}继承自 ${link(stageSource.workId, byId(stageSource.workId)?.title || "上阶段")} <code>${config(stageSource.config)}</code></div>` : ""}
+    ${last?.kind === "interrupted" ? `<p class="warning">${icon("warn")} 上一步中断：${esc(evidencePayload(last.payload).reason)}。可以从上一个检查点继续。</p>` : ""}
+    ${activeModel ? `<p class="branchnote" role="status">${icon("bolt")}${esc(nextText(w, rows))}</p>` : ""}
+    <nav class="tabs" role="tablist" aria-label="任务详情">${tabs
+      .map(
+        ([key, text, ic]) =>
+          `<button role="tab" id="tab-${key}" aria-selected="${ui.tab === key}" aria-controls="panel-${key}" tabindex="${ui.tab === key ? 0 : -1}" class="${ui.tab === key ? "active" : ""}" data-tab="${key}">${icon(ic)}${text}</button>`,
+      )
+      .join("")}<small>${w.trials.length} / ${w.max_trials} 次试验</small></nav>
+    <div id="panel-${ui.tab}" role="tabpanel" aria-labelledby="tab-${ui.tab}">
+    ${panels[ui.tab]()}</div></section>`;
+}
+
+function trace(w, rows, chosen, base) {
+  const target = base * w.contract.target_ratio;
+  const best = rows.filter((r) => r.ms != null).sort((a, b) => a.ms - b.ms)[0];
+  const pinned = rows.find((r) => r.won);
+  if (!rows.length)
+    return `<div class="before"><section><h2>${base ? "基线已就绪" : "准备测量基线"}</h2><p>${esc(nextText(w, rows))}</p><dl class="facts"><dt>负载</dt><dd>${mode(w)} · ${w.contract.workload.shape.join(" × ")}</dd><dt>基线</dt><dd>${base ? ms(base) : "尚未测量"}</dd><dt>验收目标</dt><dd>${base ? `≤ ${ms(target)} · ` : ""}延迟降低至少 ${pct(1 - w.contract.target_ratio)}</dd><dt>试验预算</dt><dd>${w.max_trials} 次</dd></dl></section><section><h2>如何运行</h2><p>「单步」只推进一次基线、策略选择、测量或复测。每一步都会保存。</p><p>自动运行时可随时暂停。想用自己的模型，在建立基线后选择「模型提案」。</p>${btn("contract", "查看验收规则", "file", "plain")}</section></div>`;
+  return `<div class="trace"><section class="history">
+    <div class="trend"><div class="chart-title"><h2>${icon("chart")} 初测延迟 <small>ms</small></h2><span class="key"><i></i>单次试验<i></i>历史最低<i></i>目标</span></div>
+    <div class="chart-values">基线 <b>${fmt(base)}</b> 目标 ≤ <b>${fmt(target)}</b> 最低 <b class="accent">${fmt(best?.ms)}</b>${best ? `<span class="${best.ms < base ? "good" : ""}">${change(base, best.ms)}</span>` : ""}</div>
+    ${latencyChart(rows, base, target, chosen)}</div>
+    <div class="table-title"><h2>试验记录</h2><small>${pinned ? `复测通过 ${pinned.tag}` : `第 ${w.search_generation} 轮`}</small></div>
+    <div class="trial-list"><div class="trial header-row"><span>试验</span><span>来源</span>${paramKeys(
+      w,
+    )
+      .map((k) => `<span>${k}</span>`)
+      .join("")}<span>延迟 / ms</span><span>结果</span></div>
+    ${rows
+      .map(
+        (r) =>
+          `<button class="trial ${r === chosen ? "picked" : ""}" data-select="${r.i}" aria-pressed="${r === chosen}"><span>${r.tag}</span><span>R${r.round} · ${sources[r.c.kind] || "提案"}</span>${paramKeys(
+            w,
+          )
+            .map((k) => `<span>${r.c.payload.config[k] ?? "—"}</span>`)
+            .join(
+              "",
+            )}<strong>${fmt(r.ms)}${r.ms ? `<small class="speed">${fmt(base / r.ms, 3)}×</small>` : ""}</strong><span class="${r.failed ? "bad" : r.won ? "good" : r.ms != null ? "neutral" : ""}">${r.failed ? "失败" : r.won ? "复测达标" : r.ms != null ? (r.report ? "复测未过" : "初测通过") : "待测"}</span></button>`,
+      )
+      .join("")}</div>
+  </section>${inspector(w, rows, chosen, base)}</div>`;
+}
+
+function paramKeys(w) {
+  return !cpu(w)
+    ? ["tile", "pipeline", "prefetch"]
+    : parent(w)
+      ? ["columns", "fuse", "pack"]
+      : ["tile", "pack", "inplace"];
+}
+
+function reason(r) {
+  const text = r.trial?.failure_reason;
+  return (
+    {
+      "simulated memory budget exceeded": "模拟内存超限，编译失败。",
+      "simulated numerical tolerance failure": "模拟数值误差超出容差。",
+    }[text] ||
+    text ||
+    "未通过检查。"
+  );
+}
+
+function tree(w, rows, chosen, base) {
+  if (!rows.length) return '<div class="empty">还没有候选。建立基线后，单步生成第一轮配置。</div>';
+  const groups = ev(w, "search_decision").map((d) => {
+    const set = rows.filter((r) => d.selected.includes(r.c.candidate_id));
+    const anchor = rows.find((r) => r.c.candidate_id === d.anchorId);
+    const excluded = d.rejected.filter((item) => item.reason === "duplicate").length;
+    const branches = set
+      .map((r) => {
+        const edits = Object.entries(r.c.payload.changes || {});
+        const diff = edits.length
+          ? edits.map(([key, [from, to]]) => `${esc(key)} ${from} → ${to}`).join(" · ")
+          : config(r.c.payload.config);
+        return `<button class="branch ${r === chosen ? "picked" : ""}" data-select="${r.i}" aria-pressed="${r === chosen}"><b>${r.tag}</b><span>${r.c.kind !== "feedback" ? `<small>${sources[r.c.kind] || "提案"}</small>` : ""}<code>${diff}</code></span><strong class="${r.failed ? "bad" : r.won ? "good" : ""}">${r.failed ? "未通过" : r.ms == null ? "待测" : ms(r.ms)}</strong></button>`;
+      })
+      .join("");
+    const height = 56 * set.length;
+    const strokes = set
+      .map((r, i) => {
+        const end = 28 + 56 * i;
+        if (anchor && !r.c.payload.parentCandidateId) return "";
+        return `<path class="${r === chosen ? "selected" : ""}" d="M0 ${height / 2}C24 ${height / 2} 16 ${end} 40 ${end}"/>`;
+      })
+      .join("");
+    return `<section class="generation"><div class="spread"><h2>第 ${d.generation} 轮 · ${anchor ? "局部调整" : d.generation === 1 ? "多起点探索" : "重新探索"}</h2><small>${excluded ? "去重 " + excluded + " 组 · " : ""}剩余 ${d.budgetAfter} 次</small></div>
+      <p>${esc(d.rationale)}</p><div class="branches"><div class="origin">${anchor ? `<button class="ancestor" data-select="${anchor.i}">${icon("fork")} ${anchor.tag}<small>${ms(anchor.ms)}</small></button>` : `${icon("stack")} ${d.generation === 1 ? "初始配置" : "保守配置"}`}</div><svg viewBox="0 0 40 ${height}" preserveAspectRatio="none" aria-hidden="true">${strokes}</svg><div>${branches}</div></div></section>`;
+  });
+  return `<div class="history">${groups.join("")}</div>`;
+}
+
+function inspector(w, rows, r, base) {
+  const { trial, c, decision } = r,
+    m = trial?.result.metrics,
+    payload = c.payload;
+  const parentRow = rows.find((row) => row.c.candidate_id === payload.parentCandidateId);
+  const v = r.report;
+  return `<aside class="inspector">
+    <div class="inspect-title"><h2>试验 ${r.tag}</h2><small>第 ${r.round} 轮</small></div>
+    <div class="inspect-result ${r.failed ? "bad" : ""}">${r.failed ? "检查失败" : r.ms == null ? "等待测量" : ms(r.ms)}</div>
+    ${r.ms != null ? `<p class="${r.ms < base ? "good" : ""}">比初始基线${change(base, r.ms)}</p>` : r.failed ? `<p class="bad">${esc(reason(r))}</p>` : ""}
+    <h3>为什么选它</h3>
+    <div class="lineage">${icon("fork")}${parentRow ? `<button class="link" data-select="${parentRow.i}">${parentRow.tag}</button>${icon("arrow")}` : ""}${r.tag} · ${sources[c.kind] || "提案"}</div>
+    <p>${c.kind === "external" ? "由外部提案指定。配置范围和合同摘要已校验。" : payload.sourceWorkId ? `来自 ${link(payload.sourceWorkId, "已归档配置")}，本次独立计时。` : c.kind === "seed" ? "用不同的起始配置比较性能，确定下一轮搜索起点。" : esc(decision?.rationale)}</p>
+    <dl class="params">${paramKeys(w)
+      .map(
+        (k) =>
+          `<dt>${names[k]} <code>${k}</code></dt><dd>${payload.changes?.[k] ? `<s>${payload.changes[k][0]}</s>${icon("arrow")}` : ""}<b>${payload.config[k] ?? "—"}</b></dd>`,
+      )
+      .join("")}</dl>
+    ${m ? `<h3>检查结果</h3><dl class="params">${cpu(w) ? `<dt>最大绝对误差</dt><dd>${m.maxAbsError?.toExponential(2) ?? "—"}</dd><dt>计时样本</dt><dd>${m.samplesMs?.length ?? 0} 次</dd>` : `<dt>模拟编译</dt><dd>${m.compile === "pass" ? "通过" : "失败"}</dd><dt>模拟内存</dt><dd>${m.memoryMb ?? "—"} MB</dd>`}<dt>数值检查</dt><dd>${m.correctness === "pass" ? "通过" : m.correctness === "fail" ? "失败" : "未执行"}</dd></dl>` : ""}
+    ${v ? `<button class="verify ${v.passed ? "passed" : ""}" data-tab="report">${icon("shield")}复测${v.passed ? "达标" : "未通过"} · ${ms(v.receipt.metrics.latencyMs)}${icon("right")}</button>` : ""}
+    ${trial ? btn("receipt", "查看原始记录", "json", "link") : ""}
+    <p class="next">${esc(nextText(w, rows))}</p>
+  </aside>`;
+}
+
+function contract(w) {
+  const c = w.contract,
+    spec = c.workload,
+    b = ev(w, "baseline")[0];
+  return `<section class="document"><h2>${icon("contract")} 任务合同</h2><dl class="facts">
+    <dt>负载</dt><dd>${mode(w)} · ${spec.shape.join(" × ")} · ${esc(spec.dtype)}</dd>
+    <dt>执行环境</dt><dd>${profile(w)} · ${esc(c.execution_profile_id)} ${cpu(w) ? ` · NumPy ${esc(spec.numpy)}` : ""}</dd>
+    <dt>可调整</dt><dd>${paramKeys(w)
+      .map((k) => `${names[k]} (${k})`)
+      .join("、")}</dd>
+    <dt>验收规则</dt><dd>${cpu(w) ? "FP64 参考校验通过，配对加速超过噪声门槛，" : "模拟编译与数值检查通过，"}复测延迟降低至少 ${pct(1 - c.target_ratio)}。</dd>
+    <dt>初始基线</dt><dd>${ms(b?.latencyMs)}${b?.samplesMs ? ` · 样本 ${b.samplesMs.map((x) => fmt(x)).join(" / ")}` : ""}</dd>
+    <dt>预算</dt><dd>${w.max_trials} 次，串行执行。基线和复测另计。</dd>
+    <dt>合同摘要</dt><dd><code>${w.contract_digest}</code></dd></dl>
+    <details><summary>${icon("json")} 完整合同</summary><pre>${json(c)}</pre></details></section>`;
+}
+
+function report(w, rows) {
+  const reports = ev(w, "verification");
+  const v = w.verification;
+  return `<section class="document"><h2>${icon("shield")} ${v ? "复测通过" : w.status === "no_winner" ? "未达标" : "复测报告"}</h2><p>${nextText(w, rows)}</p>
+    ${cpu(w) ? "<p>换用新输入，交替测量基线与候选各 7 次，取中位数。延迟要达到目标，加速幅度还要超过配对噪声门槛。</p>" : "<p>仅用模拟器重算，不代表设备实测。</p>"}
+    ${reports
+      .map((item) => {
+        const r = rows.find((r) => r.c.candidate_id === item.candidateId),
+          m = item.receipt.metrics,
+          g = item.gate;
+        const verdict = item.passed
+          ? "通过"
+          : item.checksPassed === false
+            ? "记录或数值校验失败"
+            : m.latencyMs > item.targetMs
+              ? "降幅不足"
+              : "未超过噪声";
+        return `<article class="verification"><div class="spread"><button class="link" data-select="${r.i}">试验 ${r.tag} ${icon("right")}</button><b class="${item.passed ? "good" : "bad"}">${verdict}</b></div>
+      <p>复测基线 ${ms(item.baseline.latencyMs)}　目标 ≤ ${ms(item.targetMs)}　候选 <b>${ms(m.latencyMs)}</b>　${change(item.baseline.latencyMs, m.latencyMs)}</p>
+      ${g?.pairs ? `<p>加速幅度 ${pct(g.speedGain)} · 噪声门槛 ${pct(g.noiseMargin)}</p><details><summary>查看 7 对样本</summary><table><thead><tr><th>计时 / ms</th>${m.samplesMs.map((_, j) => `<th>${j + 1}</th>`).join("")}</tr></thead><tbody>${[item.baseline, m].map((b, i) => `<tr><th>${i ? "候选" : "基线"}</th>${b.samplesMs.map((x) => `<td>${fmt(x)}</td>`).join("")}</tr>`).join("")}</tbody></table></details>` : ""}</article>`;
+      })
+      .join("")}
+    ${w.approvals.length ? `<p>本机确认 · ${date(w.approvals[0].created_at)} · ${w.status === "archived" ? "已归档" : "等待归档"}。没有修改仓库。</p>` : ""}</section>`;
+}
+
+function events(w, rows) {
+  return `<section class="document"><h2>${icon("clock")} 执行记录</h2><p>按提交顺序排列。展开查看输入、决策和测量原文。</p>${w.evidence
+    .map((e) => {
+      const r = rows.find((r) => r.trial?.trial_id === e.trial_id);
+      const p = evidencePayload(e.payload);
+      let note = r?.tag || "";
+      if (e.kind === "search_decision")
+        note = `第 ${p.generation} 轮 · ${p.selected.length} 组，剩余 ${p.budgetAfter} 次。${p.rationale}`;
+      if (e.kind === "failure" && r) note += ` · ${reason(r)}`;
+      if (e.kind === "measurement") note += ` · ${ms(p.metrics.latencyMs)}`;
+      if (e.kind.startsWith("regression")) note = `${p.success}/${p.total} · ${duration(p.elapsedMs)}`;
+      if (e.kind === "verification") note += p.passed ? " · 达标" : " · 未通过";
+      if (e.kind === "interrupted") note = p.reason;
+      if (e.kind === "model_call")
+        note = `R${p.round} · ${p.model} · ${duration(p.elapsedMs)} · ${p.status}`;
+      if (e.kind === "dispatch") note = `${p.name} · ${p.state} ${p.job ? "#" + p.job : ""}`;
+      return `<details><summary><time>${time(e.created_at)}</time> <b>${kinds[e.kind] || esc(e.kind)}</b> ${esc(note)}</summary><pre>${json(e)}</pre></details>`;
+    })
+    .join("")}</section>`;
+}
+
+function modal(title, body, actions = "") {
+  // Yield #dialog-title from any docked stage inspector so IDs remain unique.
+  const dockedTitle = $(".stage-inspector-head #dialog-title");
+  if (dockedTitle) dockedTitle.removeAttribute("id");
+  dialog.innerHTML = `<div class="spread"><h2 id="dialog-title">${esc(title)}</h2><button data-action="close" class="icon-button" aria-label="关闭">${icon("close")}</button></div>${body}<p id="modal-error" role="alert" tabindex="-1" hidden></p><div class="actions">${actions}</div>`;
+  dialog.showModal();
+}
+
+dialog.addEventListener("close", () => {
+  const dockedTitle = $(".stage-inspector-head h2");
+  if (dockedTitle) dockedTitle.id = "dialog-title";
+});
+
+async function copy(selector, button) {
+  const el = $(selector);
+  try {
+    await navigator.clipboard.writeText(el.value ?? el.textContent);
+  } catch {
+    el.focus();
+    el.select();
+    if (!document.execCommand("copy")) throw new Error("请按 Ctrl+C 复制选中内容。");
+  }
+  button.textContent = "已复制";
+}
+
+async function command(name, body = {}) {
+  const path = `/works/${ui.id}/${name}`;
+  try {
+    await api(path, body);
+  } catch (e) {
+    await sync(true);
+    throw e;
+  }
+  if (dialog.open) dialog.close();
+  if (name !== "pause") {
+    ui.selected = null;
+    ui.node = null;
+  }
+  if (["step", "start"].includes(name)) ui.tab = "trace";
+  await sync(true);
+  $("#notice").textContent = phase(current());
+}
+
+async function handle(el) {
+  const { view, id, action: name, tab, select } = el.dataset,
+    w = current();
+  switch (name) {
+    case "toggle-theme": {
+      const dark = document.documentElement.dataset.theme === "dark";
+      if (dark) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = "dark";
+      try {
+        localStorage.setItem("fow.theme", dark ? "light" : "dark");
+      } catch (_) {}
+      syncThemeToggle();
+      return;
+    }
+    case "dev-entry":
+      ui.devMode = true;
+      return startWorkspace();
+    case "retry-team":
+      return location.reload();
+    case "dingtalk-login": {
+      await api("/server/login", {});
+      $(".login-card .sub").textContent = "请在浏览器中确认钉钉授权。";
+      const until = Date.now() + 300000;
+      while (Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+        if ((await api("/server/finish", {})).authenticated) return location.reload();
+      }
+      throw new Error("授权已超时，请重新登录。");
+    }
+  }
+  if (el.dataset.share) {
+    const asset = latestAssets().find((x) => x.id === el.dataset.share);
+    ui.sharing = { id: asset.id, version: asset.version };
+    return modal(
+      "分享给本组成员",
+      `<p>${esc(asset.module)} · ${esc(asset.title)} v${asset.version}</p><pre>${esc(asset.text)}</pre><small>分享后团队成员可阅读正文，后续修订需重新分享。</small>`,
+      btn("close", "取消") + btn("share-confirm", "确认分享", "check", "primary"),
+    );
+  }
+  if (await workspaceAction(el, w)) return;
+  if (view) {
+    if (view === "settings") ui.providers = (await api("/models")).providers;
+    if (view === "bots") await loadBotsData().catch(() => {});
+    if (view === "monitor") await loadMonitorData().catch(() => {});
+    if (view === "templates" && !ui.bots?.length) await loadBotsData().catch(() => {});
+    navigate(view);
+    if (ui.team && ["home", "library"].includes(view)) await sync(true);
+    return;
+  }
+  if (el.dataset.trial != null) {
+    ui.selected = el.dataset.trial === "verify" ? null : Number(el.dataset.trial);
+    return render();
+  }
+  if (id) return navigate("detail", id);
+  if (tab || select != null) {
+    ui.tab = tab || "trace";
+    if (select != null) ui.selected = Number(select);
+    render();
+    if (select != null) {
+      const target = $(
+        el.matches(".branch, .ancestor")
+          ? ".branch.picked"
+          : el.matches(".hit")
+            ? ".hit[aria-pressed=true]"
+            : ".trial.picked",
+      );
+      target?.focus({ preventScroll: true });
+      if (matchMedia("(max-width: 1000px)").matches)
+        $(".inspector").scrollIntoView({ block: "nearest" });
+    } else $(`.tabs [data-tab=${tab}]`)?.focus({ preventScroll: true });
+    return;
+  }
+  switch (name) {
+    case "replay":
+      el.textContent = "校验 XPlane…";
+      try {
+        ui.replay = await api("/flex/history");
+        return render();
+      } finally {
+        el.textContent = "读取原件";
+      }
+    case "check-sky":
+      el.textContent = "连接中…";
+      try {
+        const result = await api("/flex/probe", {});
+        skyDiagnosis(result);
+      } finally {
+        el.textContent = "检查连接";
+      }
+      return;
+    case "prepare":
+      el.textContent =
+        !$("#heads")?.value &&
+        w.status !== "verifying" &&
+        w.contract.budget.models?.[w.search_generation ? "feedback" : "initial"]
+          ? "请求模型中…"
+          : "准备中…";
+      return command("prepare", { version: w.version, heads: Number($("#heads")?.value) || null });
+    case "repack":
+      return command("repack", { version: w.version });
+    case "confirm-sky":
+      return modal(
+        "提交到 shared-v6e？",
+        `<p>将发送冻结版本的源码、基准和候选到远端。占用一台 TPU v6e-1，会产生计算费用。</p><code>${esc(ev(w, "dispatch").at(-1).name)}</code>`,
+        btn("close", "取消") + btn("sky-submit", "确认提交", "bolt", "primary"),
+      );
+    case "sky-submit":
+      el.textContent = "正在提交…";
+      try {
+        return await command("submit", { confirmed: true, version: w.version });
+      } finally {
+        if (dialog.open) dialog.close();
+      }
+    case "observe":
+      el.textContent = "同步中…";
+      return command("sync", { version: w.version, job: Number($("#job-id")?.value) || null });
+    case "confirm-export":
+      return modal(
+        "写入独立实验分支？",
+        `<p>更新 ${esc(w.contract.workload.branch)} 中的 flex_attention.yaml。不会提交、合并或改写 perf/flex。</p>`,
+        btn("close", "取消") + btn("export", "写入配置", "fork", "primary"),
+      );
+    case "export":
+      dialog.close();
+      return command("export", {
+        version: w.version,
+        confirmed: true,
+        candidateId: w.verification.candidateId,
+      });
+    case "probe-model": {
+      const route = routeValue("probe");
+      if (!route) throw new Error("请先选择模型。");
+      const box = $("#test-result");
+      box.textContent = "正在请求 " + route.model + "…";
+      try {
+        const result = await api("/models/test", route);
+        box.textContent = `${route.model} 已返回有效 JSON。输入 ${count(result.usage.input)}，输出 ${count(result.usage.output)} Token。`;
+      } catch (e) {
+        box.textContent = "测试未通过。";
+        throw e;
+      }
+      return;
+    }
+    case "signout":
+      await api("/server/logout", {});
+      return location.reload();
+    case "import-work":
+      return modal(
+        "将本机旧任务关联到当前账号？",
+        `<p>关联到 ${esc(ui.team.principal.handle)} 后，任务标题、分支、阶段名称、合同摘要和进度会向同组成员显示。原库保留；经验正文需要单独分享。</p>`,
+        btn("close", "取消") + btn("import-confirm", "关联并同步", "check", "primary"),
+      );
+    case "import-confirm":
+      await api("/server/import", { confirmed: true });
+      dialog.close();
+      ui.serverSession.legacyCount = 0;
+      return sync(true);
+    case "share-confirm":
+      await api("/server/share", ui.sharing);
+      dialog.close();
+      return sync(true);
+    case "new":
+      ui.providers = (await api("/models")).providers;
+      return navigate("new");
+    case "cancel":
+      return ui.parent ? navigate("detail", ui.parent) : navigate("home");
+    case "inherit":
+      return navigate("new", null, w.work_id);
+    case "tab":
+      ui.tab = el.dataset.tab || "trace";
+      return render();
+    case "refresh":
+      if (ui.view !== "new") {
+        ui.providers = (await api("/models")).providers;
+        ui.flex = await api("/flex");
+        ui.templates = await api("/templates");
+        await Promise.all([loadBotsData().catch(() => {}), loadMonitorData().catch(() => {})]);
+      }
+      return sync(true);
+    case "close":
+      return dialog.close();
+    case "freeze":
+      return command("contract/freeze", { confirmed: true, digest: w.draft.digest, version: w.version });
+    case "start":
+    case "step":
+      return command(name, { version: w.version });
+    case "pause":
+      return command(name);
+    case "contract":
+      ui.tab = "contract";
+      return render();
+    case "confirm": {
+      const winner = rowsFor(w).find((r) => r.won);
+      return modal(
+        "确认复测结果",
+        `<p>${profile(w)} · 试验 ${winner.tag}</p><code>${config(winner.c.payload.config)}</code><p>复测 ${ms(winner.report.receipt.metrics.latencyMs)}，目标 ≤ ${ms(winner.report.targetMs)}。确认后可归档，供后续任务参考。不会修改仓库。</p>`,
+        btn("close", "取消") + btn("approve", "确认此配置", "check", "primary"),
+      );
+    }
+    case "approve":
+    case "archive":
+      return command(name, { candidateId: w.verification.candidateId });
+    case "manifest": {
+      const data = await api(`/works/${ui.id}/manifest`);
+      return modal(
+        "导出运行记录",
+        `<p>当前快照 · ${profile(w)} · 含合同、搜索决策、逐次记录和确认结果。</p><textarea readonly id="snapshot" rows="15" aria-label="运行记录 JSON">${json(data)}</textarea>`,
+        btn("copy", "复制清单", "copy") + btn("save-manifest", "保存 JSON", "download", "primary"),
+      );
+    }
+    case "receipt": {
+      const r = selectedRow(rowsFor(w));
+      return modal(
+        `试验 ${r.tag} · 原始记录`,
+        `<textarea readonly id="snapshot" rows="17" aria-label="试验记录 JSON">${json({ candidate: r.c, decision: r.decision, trial: r.trial, verification: r.report })}</textarea>`,
+        btn("copy", "复制记录", "copy", "primary"),
+      );
+    }
+    case "copy":
+      return copy("#snapshot", el);
+    case "copy-brief":
+      return copy("#brief", el);
+    case "propose": {
+      const data = await api(`/works/${ui.id}/brief`);
+      modal(
+        "加入模型提案",
+        `<p>把合同与已测结果交给你的模型，再粘贴返回的 JSON。模型只建议参数，不决定验收结果。</p><textarea id="brief" aria-label="提案请求" readonly rows="5">${esc(data.prompt)}</textarea><div class="actions">${btn("copy-brief", "复制请求", "copy")}${ui.model ? btn("ollama", "请求 " + ui.model, "bolt") : ""}</div><label>模型返回的 JSON<textarea id="proposal" rows="6" placeholder="粘贴 1 至 3 组配置和合同摘要"></textarea></label>`,
+        btn("close", "取消") + btn("admit", "加入本轮", "plus", "primary"),
+      );
+      dialog.dataset.version = w.version;
+      return;
+    }
+    case "ollama": {
+      const target = $("#proposal");
+      target.value = JSON.stringify(await api(`/works/${ui.id}/propose`, {}), null, 2);
+      return;
+    }
+    case "admit": {
+      let proposal;
+      try {
+        proposal = JSON.parse($("#proposal").value);
+      } catch {
+        throw new Error("请输入完整的 JSON，保留 contractDigest 与 candidates。");
+      }
+      if (!proposal) throw new Error("请填写有效的模型提案。");
+      return command("step", { version: Number(dialog.dataset.version), proposal });
+    }
+  }
+}
+
+document.addEventListener("keydown", (event) => {
+  const tab = event.target.closest?.('[role="tab"]');
+  if (!tab || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')];
+  const index = tabs.indexOf(tab);
+  const next =
+    event.key === "ArrowLeft"
+      ? (index - 1 + tabs.length) % tabs.length
+      : event.key === "ArrowRight"
+        ? (index + 1) % tabs.length
+        : event.key === "Home"
+          ? 0
+          : tabs.length - 1;
+  event.preventDefault();
+  tabs[next].focus();
+  tabs[next].click();
+});
+
+document.addEventListener("click", (event) => {
+  const el = event.target.closest("button") || event.target.closest(".run-row")?.querySelector("button");
+  if (el && !(el.form && el.type === "submit")) action(() => handle(el), el);
+});
+
+document.addEventListener("submit", (event) => {
+  event.preventDefault();
+  action(() => saveForm(event.target));
+});
+
+async function startWorkspace() {
+  try {
+    ui.serverSession = await api("/server/session").catch((e) => ({
+      configured: true,
+      error: e.message,
+      devAvailable: e.devAvailable,
+    }));
+    if (ui.serverSession.configured && !ui.serverSession.authenticated) {
+      renderLogin(ui.serverSession);
+      return;
+    }
+    document.body.classList.remove("sign-in");
+    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes] = await Promise.all([
+      api("/health"),
+      api("/models"),
+      api("/flex"),
+      api("/templates"),
+      api("/overview"),
+      api("/bots").catch(() => ({ bots: [] })),
+      api("/bots/activity").catch(() => null),
+      api("/runs/compare").catch(() => null),
+    ]);
+    ui.model = health.model;
+    ui.providers = models.providers;
+    ui.flex = flex;
+    ui.templates = templatesData;
+    ui.bots = botsRes?.bots || [];
+    ui.botActivity = actRes;
+    ui.compareData = cmpRes;
+    applyOverview(overview);
+    render();
+    if (ui.running) timer = setTimeout(poll, 300);
+    if (ui.team) watchTeam();
+  } catch (e) {
+    showLoadError(e);
+  }
+}
+
+action(startWorkspace);

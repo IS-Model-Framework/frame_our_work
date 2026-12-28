@@ -1,0 +1,668 @@
+"""Single-tenant pilot. OAuth is the only way to obtain a session over the network."""
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import ssl
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+from fow.domain import canonical_json, utc_now
+from fow.sharing import validate
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "config"
+CALLBACK = "/api/v1/auth/dingtalk/callback"
+LOGIN = "https://login.dingtalk.com/oauth2/auth"
+API = "https://api.dingtalk.com/v1.0"
+
+
+def skypilot_dashboard_config(cfg):
+    """Return a safe, read-only dashboard link from deployment configuration."""
+    raw = str(cfg.get("FOW_SKYPILOT_DASHBOARD_URL", "")).strip()
+    if not raw:
+        return {"configured": False, "reason": "missing"}
+    parsed = urlsplit(raw)
+    host = parsed.hostname or ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return {"configured": False, "reason": "invalid"}
+    if (
+        parsed.scheme not in ("http", "https")
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or port is None and ":" in parsed.netloc
+    ):
+        return {"configured": False, "reason": "invalid"}
+    return {
+        "configured": True,
+        "url": parsed.geturl(),
+        "scheme": parsed.scheme,
+        "transportSecure": parsed.scheme == "https",
+        "readOnly": True,
+    }
+
+
+def key(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        super().__init__(message)
+
+
+def ding_identity(cfg, code):
+    body = {
+        "clientId": cfg["DINGTALK_CLIENT_ID"],
+        "clientSecret": cfg["DINGTALK_CLIENT_SECRET"],
+        "code": code,
+        "grantType": "authorization_code",
+    }
+    req = Request(
+        API + "/oauth2/userAccessToken",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=8) as response:
+        token = json.load(response)
+    if token.get("corpId") != cfg["DINGTALK_CORP_ID"]:
+        raise Problem(403, "企业不匹配")
+    req = Request(
+        API + "/contact/users/me", headers={"x-acs-dingtalk-access-token": token["accessToken"]}
+    )
+    with urlopen(req, timeout=8) as response:
+        return json.load(response)["unionId"]
+
+
+class Hub:
+    DEFAULT_PERMISSIONS = {
+        "reader": frozenset({"read", "download"}),
+        "author": frozenset({"read", "execute", "edit", "download"}),
+        "publisher": frozenset({"read", "execute", "edit", "publish", "accept", "download"}),
+    }
+
+    def __init__(self, path, cfg, members):
+        self.cfg = cfg
+        self.corp = cfg.get("DINGTALK_CORP_ID", "")
+        self.members = members
+        self.changed = threading.Condition()
+        self.pending = {}
+        self.sessions = {}
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""PRAGMA journal_mode=WAL;
+        PRAGMA temp_store=MEMORY;
+        CREATE TABLE IF NOT EXISTS changes(
+         seq INTEGER PRIMARY KEY AUTOINCREMENT, corp TEXT, team TEXT, owner TEXT, handle TEXT,
+         item TEXT, version INTEGER, content TEXT, updated TEXT);
+        CREATE INDEX IF NOT EXISTS team_cursor ON changes(corp,team,seq);
+        CREATE INDEX IF NOT EXISTS team_item ON changes(corp,team,item,seq);
+        CREATE TABLE IF NOT EXISTS run_events(
+         corp TEXT, team TEXT, run_id TEXT, event_id TEXT, seq INTEGER,
+         content TEXT, updated TEXT, PRIMARY KEY(corp,team,run_id,event_id));
+        CREATE UNIQUE INDEX IF NOT EXISTS run_event_seq ON run_events(corp,team,run_id,seq);
+        CREATE TABLE IF NOT EXISTS run_artifacts(
+         corp TEXT, team TEXT, artifact_id TEXT, run_id TEXT, content TEXT, updated TEXT,
+         PRIMARY KEY(corp,team,artifact_id));
+        CREATE TABLE IF NOT EXISTS run_runs(
+         corp TEXT, team TEXT, run_id TEXT, content TEXT, updated TEXT,
+         PRIMARY KEY(corp,team,run_id));
+        """)
+
+    def ready(self):
+        uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
+        return bool(
+            self.corp
+            and self.cfg.get("DINGTALK_CLIENT_ID")
+            and self.cfg.get("DINGTALK_CLIENT_SECRET")
+            and uri.scheme == "https"
+            and uri.hostname
+            and uri.path == CALLBACK
+            and not uri.query
+            and not uri.fragment
+            and self.members
+        )
+
+    def member(self, uid):
+        entry = self.members.get(uid)
+        if (
+            not uid
+            or not entry
+            or not entry.get("team")
+            or not entry.get("handle")
+            or entry.get("corpId") != self.corp
+            or entry.get("role") not in ("reader", "author", "publisher")
+        ):
+            raise Problem(403, "不在试点名单或账号已停用")
+        return {
+            "member": key(self.corp + "\0" + uid),
+            "team": entry["team"],
+            "role": entry["role"],
+            "handle": entry["handle"],
+            "permissions": sorted(set(entry.get("permissions") or self.DEFAULT_PERMISSIONS[entry["role"]])),
+        }
+
+    @classmethod
+    def can(cls, principal, action):
+        return action in set(principal.get("permissions") or cls.DEFAULT_PERMISSIONS[principal["role"]])
+
+    def principal(self, token):
+        uid, until = self.sessions.get(key(token), ("", 0))
+        if until <= time.time():
+            self.sessions.pop(key(token), None)
+            raise Problem(401, "请登录钉钉")
+        return self.member(uid)
+
+    def start(self):
+        if not self.ready():
+            raise Problem(503, "等待管理员配置钉钉应用和试点成员")
+        with self.changed:
+            self.pending = {k: v for k, v in self.pending.items() if v["until"] > time.time()}
+            if len(self.pending) >= 500:
+                raise Problem(429, "请稍后重试")
+            state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            self.pending[state] = {
+                "proof": key(proof),
+                "until": time.time() + 300,
+                "status": "pending",
+            }
+        query = urlencode(
+            {
+                "client_id": self.cfg["DINGTALK_CLIENT_ID"],
+                "redirect_uri": self.cfg["DINGTALK_REDIRECT_URI"],
+                "scope": "openid corpid",
+                "response_type": "code",
+                "prompt": "consent",
+                "state": state,
+                "corpId": self.corp,
+            }
+        )
+        return {"authorizationUrl": LOGIN + "?" + query, "state": state, "proof": proof}
+
+    def callback(self, state, code):
+        with self.changed:
+            pair = self.pending.get(state)
+            if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
+                raise Problem(400, "授权已失效，请返回 FOW 重试。")
+            pair["status"] = "exchanging"
+        try:
+            if not code:
+                raise Problem(400, "授权已取消")
+            uid = ding_identity(self.cfg, code)
+            self.member(uid)
+        except Exception as exc:
+            with self.changed:
+                pair["status"] = "denied"
+            if isinstance(exc, Problem):
+                raise
+            raise Problem(502, "钉钉换码失败，请检查应用权限或网络。") from None
+        with self.changed:
+            pair.update(status="ready", uid=uid)
+        return "钉钉授权完成，请返回 Frame Our Work。"
+
+    def finish(self, body):
+        with self.changed:
+            state = body["state"]
+            pair = self.pending.get(state)
+            if (
+                not pair
+                or pair["until"] <= time.time()
+                or not secrets.compare_digest(pair["proof"], key(body["proof"]))
+            ):
+                raise Problem(401, "登录已失效，请重试")
+            if pair["status"] in ("pending", "exchanging"):
+                return {"pending": True}
+            del self.pending[state]
+            if pair["status"] != "ready":
+                raise Problem(403, "授权未完成或不在试点名单，请联系管理员")
+            principal = self.member(pair["uid"])
+            token = secrets.token_urlsafe(32)
+            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > time.time()}
+            self.sessions[key(token)] = (pair["uid"], time.time() + 8 * 3600)
+            return {"token": token, "principal": principal}
+
+    def put(self, token, rows):
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 64:
+            raise ValueError
+        for row in rows:
+            validate(row)
+        with self.changed, self.db:
+            p = self.principal(token)
+            if not self.can(p, "edit"):
+                raise Problem(403, "当前成员没有编辑权限")
+            changed = 0
+            for item in rows:
+                prev = self.db.execute(
+                    "SELECT * FROM changes WHERE corp=? AND team=? AND item=? ORDER BY seq DESC LIMIT 1",
+                    (self.corp, p["team"], item["id"]),
+                ).fetchone()
+                if item.get("published") and not self.can(p, "publish"):
+                    raise Problem(403, "当前成员没有发布权限")
+                if item.get("accepted") and not self.can(p, "accept"):
+                    raise Problem(403, "当前成员没有验收权限")
+                content = canonical_json(item)
+                if prev:
+                    release = (item.get("published") and self.can(p, "publish")) or (item.get("accepted") and self.can(p, "accept"))
+                    if prev["owner"] != p["member"] and not release:
+                        raise Problem(403, "只允许更新本人记录")
+                    if prev["content"] == content:
+                        continue
+                    old = json.loads(prev["content"])
+                    retire = old.get("retired") is False and item == dict(old, retired=True)
+                    if (
+                        old["kind"] != item["kind"]
+                        or old.get("retired")
+                        or (not retire and item["version"] <= prev["version"])
+                    ):
+                        raise Problem(409, "版本冲突，未覆盖团队记录")
+                self.db.execute(
+                    "INSERT INTO changes(corp,team,owner,handle,item,version,content,updated) VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        self.corp,
+                        p["team"],
+                        p["member"],
+                        p["handle"],
+                        item["id"],
+                        item["version"],
+                        content,
+                        utc_now(),
+                    ),
+                )
+                changed += 1
+            if changed:
+                self.changed.notify_all()
+            return {"changed": changed}
+
+    def pull(self, token, after, wait):
+        if after < 0:
+            raise ValueError
+        deadline = time.monotonic() + min(wait, 20)
+        with self.changed:
+            while True:
+                p = self.principal(token)
+                if not self.can(p, "read"):
+                    raise Problem(403, "当前成员没有读取权限")
+                rows = self.db.execute(
+                    "SELECT * FROM changes WHERE corp=? AND team=? AND seq>? ORDER BY seq LIMIT 65",
+                    (self.corp, p["team"], after),
+                ).fetchall()
+                remaining = deadline - time.monotonic()
+                if rows or remaining <= 0:
+                    break
+                self.changed.wait(remaining)
+            entries = [
+                dict(
+                    json.loads(r["content"]),
+                    owner=r["owner"],
+                    handle=r["handle"],
+                    updated=r["updated"],
+                )
+                for r in rows[:64]
+            ]
+            return {
+                "records": entries,
+                "cursor": rows[len(entries) - 1]["seq"] if entries else after,
+                "more": len(rows) > 64,
+            }
+
+    def assets(self, token, kind=None, asset_id=None, *, require_read=True):
+        p = self.principal(token)
+        if require_read and not self.can(p, "read"):
+            raise Problem(403, "当前成员没有读取权限")
+        rows = self.db.execute(
+            "SELECT c.content FROM changes c JOIN (SELECT item, MAX(seq) AS seq FROM changes WHERE corp=? AND team=? GROUP BY item) latest ON latest.item=c.item AND latest.seq=c.seq WHERE c.corp=? AND c.team=? ORDER BY c.seq DESC",
+            (self.corp, p["team"], self.corp, p["team"]),
+        ).fetchall()
+        result = [json.loads(row[0]) for row in rows]
+        if kind:
+            result = [row for row in result if row.get("kind") == kind]
+        if asset_id:
+            result = [row for row in result if row.get("id") == asset_id]
+        return result
+
+    def put_asset(self, token, team_id, row, action=None):
+        p = self.principal(token)
+        if team_id != p["team"]:
+            raise Problem(404, "team not found")
+        latest = self.assets(token, asset_id=row.get("id"), require_read=False) if row.get("id") else []
+        if action in ("publish", "accept") and latest:
+            row = dict(row, version=max(int(row.get("version", 0)), int(latest[0]["version"]) + 1))
+        if action == "publish":
+            row = dict(row, published=True)
+        elif action == "accept":
+            row = dict(row, accepted=True)
+        self.put(token, [row])
+        return self.assets(token, asset_id=row["id"], require_read=False)[0]
+
+    def append_run_event(self, token, run_id, event):
+        p = self.principal(token)
+        if not self.can(p, "execute"):
+            raise Problem(403, "当前成员没有执行权限")
+        if not isinstance(event, dict) or not event.get("eventId"):
+            raise ValueError
+        with self.changed, self.db:
+            existing = self.db.execute(
+                "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? AND event_id=?",
+                (self.corp, p["team"], run_id, event["eventId"]),
+            ).fetchone()
+            if existing:
+                return json.loads(existing["content"])
+            seq = self.db.execute(
+                "SELECT COALESCE(MAX(seq),0)+1 FROM run_events WHERE corp=? AND team=? AND run_id=?",
+                (self.corp, p["team"], run_id),
+            ).fetchone()[0]
+            saved = dict(event, runId=run_id, seq=seq, actor=event.get("actor") or p["member"], updated=utc_now())
+            self.db.execute(
+                "INSERT OR IGNORE INTO run_runs VALUES(?,?,?,?,?)",
+                (self.corp, p["team"], run_id, canonical_json({"runId": run_id}), saved["updated"]),
+            )
+            self.db.execute(
+                "INSERT INTO run_events VALUES(?,?,?,?,?,?,?)",
+                (self.corp, p["team"], run_id, saved["eventId"], seq, canonical_json(saved), saved["updated"]),
+            )
+            self._publish_run_change(p, run_id)
+            self.changed.notify_all()
+            return saved
+
+    def _run_summary_for(self, principal, run_id):
+        row = self.db.execute("SELECT content FROM run_runs WHERE corp=? AND team=? AND run_id=?", (self.corp, principal["team"], run_id)).fetchone()
+        if not row:
+            raise Problem(404, "run not found")
+        result = json.loads(row[0])
+        result["events"] = [
+            json.loads(item[0])
+            for item in self.db.execute(
+                "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? ORDER BY seq",
+                (self.corp, principal["team"], run_id),
+            )
+        ]
+        result["artifacts"] = [
+            json.loads(item[0])
+            for item in self.db.execute(
+                "SELECT content FROM run_artifacts WHERE corp=? AND team=? AND run_id=? ORDER BY updated",
+                (self.corp, principal["team"], run_id),
+            )
+        ]
+        return result
+
+    def _publish_run_change(self, principal, run_id):
+        result = self._run_summary_for(principal, run_id)
+        item = f"run:{run_id}"
+        previous = self.db.execute(
+            "SELECT COALESCE(MAX(version),0) FROM changes WHERE corp=? AND team=? AND item=?",
+            (self.corp, principal["team"], item),
+        ).fetchone()[0]
+        version = int(previous) + 1
+        record = dict(result, kind="run", id=item, version=version)
+        self.db.execute(
+            "INSERT INTO changes(corp,team,owner,handle,item,version,content,updated) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                self.corp,
+                principal["team"],
+                principal["member"],
+                principal["handle"],
+                item,
+                version,
+                canonical_json(record),
+                utc_now(),
+            ),
+        )
+
+    def run_summary(self, token, run_id):
+        p = self.principal(token)
+        if not self.can(p, "read"):
+            raise Problem(403, "当前成员没有读取权限")
+        return self._run_summary_for(p, run_id)
+
+    def save_run_metadata(self, token, run_id, payload):
+        p = self.principal(token)
+        if not self.can(p, "edit"):
+            raise Problem(403, "当前成员没有编辑权限")
+        if not isinstance(payload, dict):
+            raise ValueError
+        with self.changed, self.db:
+            existing = self.db.execute("SELECT content FROM run_runs WHERE corp=? AND team=? AND run_id=?", (self.corp, p["team"], run_id)).fetchone()
+            data = json.loads(existing[0]) if existing else {"runId": run_id}
+            data.update(payload)
+            self.db.execute("INSERT OR REPLACE INTO run_runs VALUES(?,?,?,?,?)", (self.corp, p["team"], run_id, canonical_json(data), utc_now()))
+            self._publish_run_change(p, run_id)
+            self.changed.notify_all()
+        return data
+
+    def run_events(self, token, run_id, after, limit):
+        p = self.principal(token)
+        if not self.can(p, "read"):
+            raise Problem(403, "当前成员没有读取权限")
+        if after < 0 or limit < 1:
+            raise ValueError
+        rows = self.db.execute(
+            "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? AND seq>? ORDER BY seq LIMIT ?",
+            (self.corp, p["team"], run_id, after, min(limit, 500) + 1),
+        ).fetchall()
+        items = [json.loads(row[0]) for row in rows[: min(limit, 500)]]
+        return {"runId": run_id, "events": items, "afterSeq": after, "nextSeq": items[-1]["seq"] if items else after, "hasMore": len(rows) > len(items)}
+
+    def put_artifact(self, token, run_id, artifact):
+        p = self.principal(token)
+        if not self.can(p, "execute"):
+            raise Problem(403, "当前成员没有执行权限")
+        if not isinstance(artifact, dict) or not artifact.get("artifactId"):
+            raise ValueError
+        with self.changed, self.db:
+            row = dict(artifact, runId=run_id, updated=utc_now())
+            self.db.execute(
+                "INSERT OR IGNORE INTO run_runs VALUES(?,?,?,?,?)",
+                (self.corp, p["team"], run_id, canonical_json({"runId": run_id}), row["updated"]),
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO run_artifacts VALUES(?,?,?,?,?,?)",
+                (self.corp, p["team"], row["artifactId"], run_id, canonical_json(row), row["updated"]),
+            )
+            self._publish_run_change(p, run_id)
+            self.changed.notify_all()
+        return row
+
+    def artifact(self, token, artifact_id, run_id=None):
+        p = self.principal(token)
+        row = self.db.execute(
+            "SELECT content FROM run_artifacts WHERE corp=? AND team=? AND artifact_id=?",
+            (self.corp, p["team"], artifact_id),
+        ).fetchone()
+        if not row:
+            raise Problem(404, "artifact not found")
+        if not self.can(p, "download"):
+            raise Problem(403, "当前成员没有下载权限")
+        artifact = json.loads(row[0])
+        if run_id is not None and artifact.get("runId") != run_id:
+            raise Problem(404, "artifact not found")
+        if not artifact.get("shared", artifact.get("downloadable", False)):
+            raise Problem(403, "artifact is local-only")
+        return artifact
+
+
+def make_handler(hub):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass  # callbacks include codes
+
+        def handle_request(self):
+            self.connection.settimeout(15)
+            url = urlsplit(self.path)
+            path = url.path
+            q = parse_qs(url.query)
+            get = self.command == "GET"
+            if get and path == "/health":
+                return {
+                    "ok": True,
+                    "mode": "team",
+                    "authRequired": True,
+                    "dingtalkConfigured": hub.ready(),
+                }
+            if get and path == CALLBACK:
+                return hub.callback(
+                    q.get("state", [""])[0], q.get("authCode", q.get("code", [""]))[0]
+                )
+            if not get:
+                n = int(self.headers.get("Content-Length", "0"))
+                if (
+                    not 0 < n <= 1048576
+                    or self.headers.get("Transfer-Encoding")
+                    or self.headers.get_content_type() != "application/json"
+                ):
+                    raise ValueError
+                body = json.loads(self.rfile.read(n))
+                if not isinstance(body, dict):
+                    raise ValueError
+                if path == "/api/v1/auth/dingtalk/start":
+                    return hub.start()
+                if path == "/api/v1/auth/dingtalk/finish":
+                    return hub.finish(body)
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:] if auth.startswith("Bearer ") else ""
+            with hub.changed:
+                principal = hub.principal(token)
+                if get and path == "/api/v1/session":
+                    return principal
+                if get and path == "/api/v1/skypilot/dashboard":
+                    if not hub.can(principal, "execute"):
+                        raise Problem(403, "褰撳墠鎴愬憳娌℃湁 SkyPilot 鍏ュ彛鏉冮檺")
+                    return skypilot_dashboard_config(hub.cfg)
+                if not get and path == "/api/v1/auth/logout":
+                    hub.sessions.pop(key(token), None)
+                    hub.changed.notify_all()
+                    return {"ok": True}
+            if path.startswith("/api/v2/teams/"):
+                parts = path.split("/")
+                if len(parts) >= 6 and parts[5] == "assets":
+                    team_id = parts[4]
+                    if len(parts) == 6 and get:
+                        return {"teamId": team_id, "assets": hub.assets(token, kind=q.get("kind", [None])[0])}
+                    if len(parts) == 7 and get:
+                        rows = hub.assets(token, asset_id=parts[6])
+                        if not rows:
+                            raise Problem(404, "asset not found")
+                        return rows[0]
+                    if len(parts) == 7 and not get:
+                        return hub.put_asset(token, team_id, body)
+                    if len(parts) == 8 and not get and parts[7] in ("publish", "accept"):
+                        return hub.put_asset(token, team_id, body, parts[7])
+                    if len(parts) == 8 and not get and parts[7] == "execute":
+                        p = hub.principal(token)
+                        if not hub.can(p, "execute"):
+                            raise Problem(403, "当前成员没有执行权限")
+                        rows = hub.assets(token, asset_id=parts[6])
+                        if not rows:
+                            raise Problem(404, "asset not found")
+                        return {"authorized": True, "asset": rows[0]}
+                    if len(parts) == 8 and get and parts[7] == "download":
+                        p = hub.principal(token)
+                        if not hub.can(p, "download"):
+                            raise Problem(403, "当前成员没有下载权限")
+                        rows = hub.assets(token, asset_id=parts[6])
+                        if not rows or not rows[0].get("downloadable", False):
+                            raise Problem(403, "asset is not downloadable")
+                        return rows[0]
+                raise Problem(404, "not found")
+            if get and path == "/api/v1/sync/pull" and not set(q) - {"after", "wait"}:
+                return hub.pull(token, int(q.get("after", ["0"])[0]), int(q.get("wait", ["0"])[0]))
+            if get and path.startswith(("/api/v1/runs/", "/api/v2/runs/")) and path.endswith("/events"):
+                run_id = path.split("/")[4]
+                return hub.run_events(token, run_id, int(q.get("afterSeq", ["0"])[0]), int(q.get("limit", ["100"])[0]))
+            if get and path.startswith("/api/v2/runs/") and path.count("/") == 4:
+                return hub.run_summary(token, path.split("/")[4])
+            if get and path.startswith("/api/v2/runs/") and path.endswith("/metrics"):
+                run = hub.run_summary(token, path.split("/")[4])
+                return {"runId": run["runId"], "metrics": run.get("metrics", {})}
+            if get and path.startswith(("/api/v1/artifacts/", "/api/v2/artifacts/")):
+                return hub.artifact(token, path.rsplit("/", 1)[1])
+            if get and path.startswith("/api/v2/runs/") and "/artifacts/" in path:
+                parts = path.split("/")
+                return hub.artifact(token, parts[6], parts[4])
+            if not get and path == "/api/v1/sync/push" and set(body) == {"records"}:
+                return hub.put(token, body["records"])
+            if not get and path.startswith(("/api/v1/runs/", "/api/v2/runs/")) and path.endswith("/events"):
+                run_id = path.split("/")[4]
+                return hub.append_run_event(token, run_id, body)
+            if not get and path.startswith("/api/v2/runs/") and path.endswith("/metrics"):
+                return hub.save_run_metadata(token, path.split("/")[4], {"metrics": body.get("metrics", body)})
+            if not get and path.startswith("/api/v2/runs/") and path.endswith("/metadata"):
+                return hub.save_run_metadata(token, path.split("/")[4], body)
+            if not get and path.startswith(("/api/v1/runs/", "/api/v2/runs/")) and path.endswith("/artifacts"):
+                run_id = path.split("/")[4]
+                return hub.put_artifact(token, run_id, body)
+            raise Problem(404, "not found")
+
+        def respond(self):
+            try:
+                status, data = 200, self.handle_request()
+            except Problem as exc:
+                status, data = exc.status, {"error": str(exc)}
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+                status, data = 400, {"error": "提交格式无效"}
+            except Exception:
+                status, data = 500, {"error": "服务端处理失败"}
+            text = urlsplit(self.path).path == CALLBACK
+            raw = (
+                data if isinstance(data, str) else data["error"] if text else canonical_json(data)
+            ).encode()
+            self.send_response(status)
+            self.send_header(
+                "Content-Type", ("text/plain" if text else "application/json") + "; charset=utf-8"
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = do_POST = respond
+
+    return Handler
+
+
+class TeamServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(10)
+        return self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+
+def main():
+    os.umask(0o077)
+    cfg = dict(
+        line.strip().split("=", 1)
+        for line in (CONFIG / ".env").read_text(encoding="utf-8-sig").splitlines()
+        if line and not line.startswith("#")
+    )
+    members = CONFIG / "members.json"
+    hub = Hub(
+        ROOT / "data" / "team.sqlite3",
+        cfg,
+        json.loads(members.read_text(encoding="utf-8-sig")) if members.exists() else {},
+    )
+    with TeamServer(
+        (cfg["FOW_SERVER_HOST"], int(cfg["FOW_SERVER_PORT"])), make_handler(hub)
+    ) as server:
+        server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.context.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
+        (ROOT / "data" / "server.pid").write_text(str(os.getpid()))
+        print("FOW team API ready (TLS, authentication required)", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

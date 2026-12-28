@@ -1,0 +1,57 @@
+# Local SQLite runtime state
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+
+# Generated run artifacts
+/artifacts/
+/artifacts-test/
+/browser-audit-artifacts/
+
+# Python caches and local test/tool output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Temporary workflow/thread state
+/.threadchunks/
+
+# Local credentials and environment configuration
+/.env
+/.env.*
+!/.env.example
+/secrets.json
+*.secret
+
+# Source-extraction fragments generated during implementation
+/__range_*.txt
+
+# FOW v2 packaging scratch and installers
+/packaging/build/
+/packaging/build-v2/
+/packaging/dist/
+/build/
+/*.egg-info/
+/dist/
+*.exe
+*.msi
+
+# Team server runtime state
+/data/
+/config/.env
+/server/config/
+/config/*.key
+/config/*.crt
+/config/members.json
+/logs/

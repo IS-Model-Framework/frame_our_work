@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">Frame Our Work</title>
+  <desc id="desc">An ivory frame folds into a W beneath a sky-blue corner square on cobalt.</desc>
+  <rect width="64" height="64" rx="15" fill="#2444C6"/>
+  <polygon points="40,12 12,12 12,34 20,52 26,52 32,44 38,52 44,52 52,34 52,26 44,26 44,33 40,42 32,32 24,42 20,33 20,20 40,20" fill="#F8F7EF"/>
+  <rect x="44" y="12" width="8" height="8" fill="#A6C9FF"/>
+</svg>

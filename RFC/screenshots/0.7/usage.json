@@ -1,0 +1,70 @@
+{
+  "flexPreparedOnly": [
+    {
+      "elapsedMs": 15309.24,
+      "model": "gpt-6-luna",
+      "proposed": [
+        {
+          "heads": 12
+        },
+        {
+          "heads": 8
+        },
+        {
+          "heads": 6
+        }
+      ],
+      "provider": "CC Switch · My Codex",
+      "round": 1,
+      "stage": "initial",
+      "status": "ok",
+      "usage": {
+        "cached": 3708,
+        "input": 3711,
+        "output": 68
+      }
+    }
+  ],
+  "cpuFiveTrials": [
+    {
+      "elapsedMs": 16121.93,
+      "model": "gpt-6-luna",
+      "proposed": [
+        {
+          "inplace": 1,
+          "pack": 1,
+          "tile": 128
+        }
+      ],
+      "provider": "CC Switch · My Codex",
+      "round": 1,
+      "stage": "initial",
+      "status": "ok",
+      "usage": {
+        "cached": 3723,
+        "input": 3726,
+        "output": 96
+      }
+    },
+    {
+      "elapsedMs": 19593.87,
+      "model": "gpt-5.6-luna",
+      "proposed": [
+        {
+          "inplace": 1,
+          "pack": 1,
+          "tile": 64
+        }
+      ],
+      "provider": "CC Switch · My Codex",
+      "round": 2,
+      "stage": "feedback",
+      "status": "ok",
+      "usage": {
+        "cached": 3328,
+        "input": 3935,
+        "output": 317
+      }
+    }
+  ]
+}

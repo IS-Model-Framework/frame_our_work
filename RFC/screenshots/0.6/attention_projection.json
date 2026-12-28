@@ -1,0 +1,2025 @@
+{
+  "format": "fow-local-run-v1",
+  "trusted": false,
+  "work": {
+    "work_id": "work_11a12d302787",
+    "team_id": "default",
+    "title": "Attention + 输出投影联合优化",
+    "objective": "固定已验证的 Attention 配置，降低包含输出投影在内的总延迟。",
+    "status": "no_winner",
+    "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+    "base_revision": "numpy-v1",
+    "search_generation": 3,
+    "max_trials": 8,
+    "trials_used": 8,
+    "version": 21,
+    "created_by": "local-user",
+    "created_at": "2026-12-27T05:26:54.698383+00:00",
+    "updated_at": "2026-12-27T05:27:05.641775+00:00",
+    "contract": {
+      "approval_policy": {
+        "allowApply": false,
+        "archiveRequiresConfirmation": true
+      },
+      "base_revision": "numpy-v1",
+      "budget": {
+        "maxParallelTrials": 1,
+        "maxTrials": 8
+      },
+      "contract_version": 2,
+      "execution_profile_id": "numpy-attention-v1",
+      "immutable_paths": [],
+      "invariants": {
+        "correctness": "pass",
+        "pairedNoiseGate": true,
+        "reference": "float64",
+        "workload": "exact"
+      },
+      "objective": "固定已验证的 Attention 配置，降低包含输出投影在内的总延迟。",
+      "repository_binding_id": "repo_cpu_v1",
+      "success_metric": "latencyMs",
+      "target_paths": [
+        "projection"
+      ],
+      "target_ratio": 0.85,
+      "work_id": "work_11a12d302787",
+      "workload": {
+        "blas": "0.3.30",
+        "dtype": "float32",
+        "hardware": "cpu",
+        "kernel": "attention_projection",
+        "knobs": {
+          "columns": [
+            8,
+            16,
+            32,
+            64,
+            128,
+            256,
+            512
+          ],
+          "fuse": [
+            0,
+            1
+          ],
+          "pack": [
+            0,
+            1
+          ]
+        },
+        "numpy": "2.4.1",
+        "outputWidth": 512,
+        "parent": {
+          "candidateDigest": "a8d07aafc039425eaa302506613b66f07f6dd939553b89a2e98fd5458a0155fd",
+          "candidateId": "cand_work_15d762ee33f1_1_1",
+          "config": {
+            "inplace": 1,
+            "pack": 0,
+            "tile": 64
+          },
+          "contractDigest": "0662a67176608a7a593941395839ddb13a81316a3397dd84279f4574fe62e1d9",
+          "verificationDigest": "122ee3203f9ddd6f344bef84c8f3fd2ab9710be1e45b8cd347a5b947c3adc5cb",
+          "workId": "work_15d762ee33f1"
+        },
+        "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+        "reference": {
+          "columns": 512,
+          "fuse": 0,
+          "pack": 0
+        },
+        "samples": 5,
+        "shape": [
+          1024,
+          64
+        ],
+        "tolerance": {
+          "atol": 2e-05,
+          "rtol": 0.0002
+        },
+        "verificationPairs": 7
+      }
+    },
+    "trials": [
+      {
+        "trial_id": "trial_58971bb201f6",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_1_1",
+        "status": "measured",
+        "generation": 1,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:55.805694+00:00",
+        "finished_at": "2026-12-27T05:26:55.902120+00:00",
+        "created_at": "2026-12-27T05:26:55.805694+00:00",
+        "updated_at": "2026-12-27T05:26:55.902120+00:00",
+        "result": {
+          "candidate_digest": "bdc195e7731d24395616b2bc67af5f6539bea9ca22022f974a082ea1d5525013",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:55.901790+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 1,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 7.4714,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.4672,
+              6.1749,
+              7.8884,
+              7.4714,
+              6.8923
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_58971bb201f6",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_58971bb201f6",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_f0a84d1584f0",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_1_2",
+        "status": "measured",
+        "generation": 1,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:56.364563+00:00",
+        "finished_at": "2026-12-27T05:26:56.461268+00:00",
+        "created_at": "2026-12-27T05:26:56.364563+00:00",
+        "updated_at": "2026-12-27T05:26:56.461268+00:00",
+        "result": {
+          "candidate_digest": "d7e4f5bcf4d0f1e666191d46c9314b30a536984afc4f3daa27de4bda2e54d35a",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:56.461078+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 128,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.425,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.3914,
+              7.4652,
+              5.8377,
+              6.6666,
+              6.425
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_f0a84d1584f0",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_f0a84d1584f0",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_968d33d5a2a6",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_1_3",
+        "status": "measured",
+        "generation": 1,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:56.923872+00:00",
+        "finished_at": "2026-12-27T05:26:57.014606+00:00",
+        "created_at": "2026-12-27T05:26:56.923872+00:00",
+        "updated_at": "2026-12-27T05:26:57.014606+00:00",
+        "result": {
+          "candidate_digest": "626cd98f37a05d34022faf0fe9275a603834abfee90c25c94e44a882152c4b3e",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:57.014421+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.0502,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.1868,
+              5.9062,
+              6.0502,
+              6.5741,
+              5.6724
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_968d33d5a2a6",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_968d33d5a2a6",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_054b81d9e95f",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_2_1",
+        "status": "measured",
+        "generation": 2,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:57.952248+00:00",
+        "finished_at": "2026-12-27T05:26:58.042375+00:00",
+        "created_at": "2026-12-27T05:26:57.952248+00:00",
+        "updated_at": "2026-12-27T05:26:58.042375+00:00",
+        "result": {
+          "candidate_digest": "0144946528dbd793ae6d842d74797a448f88121326812b252108abaaf20b4829",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:58.042179+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.6912,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              5.8338,
+              8.106,
+              5.9904,
+              6.6912,
+              7.5443
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_054b81d9e95f",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_054b81d9e95f",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_a6c9b85f70a0",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_2_2",
+        "status": "measured",
+        "generation": 2,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:58.512227+00:00",
+        "finished_at": "2026-12-27T05:26:58.589566+00:00",
+        "created_at": "2026-12-27T05:26:58.512227+00:00",
+        "updated_at": "2026-12-27T05:26:58.589566+00:00",
+        "result": {
+          "candidate_digest": "1b74f006a471a57bd7a1ea588768ca447c690cf464c5933669466e7f8b885145",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:58.589356+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 1,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.822,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.822,
+              6.8247,
+              6.4834,
+              6.0479,
+              7.1334
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_a6c9b85f70a0",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_a6c9b85f70a0",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_6184b36c1ac8",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_2_3",
+        "status": "measured",
+        "generation": 2,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:26:59.056218+00:00",
+        "finished_at": "2026-12-27T05:26:59.188379+00:00",
+        "created_at": "2026-12-27T05:26:59.056218+00:00",
+        "updated_at": "2026-12-27T05:26:59.188379+00:00",
+        "result": {
+          "candidate_digest": "19a248c1f9e00b63851537f6bb203d58be262707a0364bc157ca95feb772f620",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:59.188085+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 10.2019,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              18.9263,
+              10.2019,
+              9.2949,
+              13.6234,
+              9.7528
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_6184b36c1ac8",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_6184b36c1ac8",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_3727b72b773b",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_3_1",
+        "status": "measured",
+        "generation": 3,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:27:00.114412+00:00",
+        "finished_at": "2026-12-27T05:27:00.192453+00:00",
+        "created_at": "2026-12-27T05:27:00.114412+00:00",
+        "updated_at": "2026-12-27T05:27:00.192453+00:00",
+        "result": {
+          "candidate_digest": "efa496cb1c59f91ec584fbd9a046ad2463ab35e5fa78194a3be3f8e334808fc5",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:27:00.192175+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 128,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.2145,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.2145,
+              7.4033,
+              5.9312,
+              6.1112,
+              8.8239
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_3727b72b773b",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_3727b72b773b",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "trial_id": "trial_8811289c2bef",
+        "work_id": "work_11a12d302787",
+        "candidate_id": "cand_work_11a12d302787_3_2",
+        "status": "measured",
+        "generation": 3,
+        "attempt": 1,
+        "trusted_receipt_digest": null,
+        "failure_reason": null,
+        "started_at": "2026-12-27T05:27:00.656571+00:00",
+        "finished_at": "2026-12-27T05:27:00.732086+00:00",
+        "created_at": "2026-12-27T05:27:00.656571+00:00",
+        "updated_at": "2026-12-27T05:27:00.732086+00:00",
+        "result": {
+          "candidate_digest": "f36219584191ee69e67df812ee3a680e9655abfa0aa0fa403982a5580369477d",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:27:00.731896+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 5.886,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.0296,
+              5.886,
+              7.1233,
+              5.8797,
+              5.8738
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_8811289c2bef",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_8811289c2bef",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      }
+    ],
+    "candidates": [
+      {
+        "candidate_id": "cand_work_11a12d302787_1_1",
+        "work_id": "work_11a12d302787",
+        "digest": "bdc195e7731d24395616b2bc67af5f6539bea9ca22022f974a082ea1d5525013",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:55.339518+00:00",
+        "payload": {
+          "config": {
+            "columns": 512,
+            "fuse": 1,
+            "pack": 0
+          },
+          "kind": "seed"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "seed"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_1_2",
+        "work_id": "work_11a12d302787",
+        "digest": "d7e4f5bcf4d0f1e666191d46c9314b30a536984afc4f3daa27de4bda2e54d35a",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:55.339915+00:00",
+        "payload": {
+          "config": {
+            "columns": 128,
+            "fuse": 0,
+            "pack": 1
+          },
+          "kind": "seed"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "seed"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_1_3",
+        "work_id": "work_11a12d302787",
+        "digest": "626cd98f37a05d34022faf0fe9275a603834abfee90c25c94e44a882152c4b3e",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:55.340329+00:00",
+        "payload": {
+          "config": {
+            "columns": 256,
+            "fuse": 1,
+            "pack": 1
+          },
+          "kind": "seed"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "seed"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_2_1",
+        "work_id": "work_11a12d302787",
+        "digest": "0144946528dbd793ae6d842d74797a448f88121326812b252108abaaf20b4829",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:57.486591+00:00",
+        "payload": {
+          "changes": {
+            "columns": [
+              256,
+              512
+            ]
+          },
+          "config": {
+            "columns": 512,
+            "fuse": 1,
+            "pack": 1
+          },
+          "kind": "feedback",
+          "parentCandidateId": "cand_work_11a12d302787_1_3"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "feedback"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_2_2",
+        "work_id": "work_11a12d302787",
+        "digest": "1b74f006a471a57bd7a1ea588768ca447c690cf464c5933669466e7f8b885145",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:57.487241+00:00",
+        "payload": {
+          "changes": {
+            "pack": [
+              1,
+              0
+            ]
+          },
+          "config": {
+            "columns": 256,
+            "fuse": 1,
+            "pack": 0
+          },
+          "kind": "feedback",
+          "parentCandidateId": "cand_work_11a12d302787_1_3"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "feedback"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_2_3",
+        "work_id": "work_11a12d302787",
+        "digest": "19a248c1f9e00b63851537f6bb203d58be262707a0364bc157ca95feb772f620",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:57.487839+00:00",
+        "payload": {
+          "changes": {
+            "fuse": [
+              1,
+              0
+            ]
+          },
+          "config": {
+            "columns": 256,
+            "fuse": 0,
+            "pack": 1
+          },
+          "kind": "feedback",
+          "parentCandidateId": "cand_work_11a12d302787_1_3"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "feedback"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_3_1",
+        "work_id": "work_11a12d302787",
+        "digest": "efa496cb1c59f91ec584fbd9a046ad2463ab35e5fa78194a3be3f8e334808fc5",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:59.647148+00:00",
+        "payload": {
+          "changes": {
+            "columns": [
+              256,
+              128
+            ]
+          },
+          "config": {
+            "columns": 128,
+            "fuse": 1,
+            "pack": 1
+          },
+          "kind": "feedback",
+          "parentCandidateId": "cand_work_11a12d302787_1_3"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "feedback"
+      },
+      {
+        "candidate_id": "cand_work_11a12d302787_3_2",
+        "work_id": "work_11a12d302787",
+        "digest": "f36219584191ee69e67df812ee3a680e9655abfa0aa0fa403982a5580369477d",
+        "status": "admitted",
+        "created_at": "2026-12-27T05:26:59.648005+00:00",
+        "payload": {
+          "changes": {
+            "columns": [
+              256,
+              512
+            ],
+            "fuse": [
+              1,
+              0
+            ]
+          },
+          "config": {
+            "columns": 512,
+            "fuse": 0,
+            "pack": 1
+          },
+          "kind": "feedback",
+          "parentCandidateId": "cand_work_11a12d302787_1_3"
+        },
+        "contractDigest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+        "kind": "feedback"
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "evi_a70192a268bb",
+        "work_id": "work_11a12d302787",
+        "trial_id": null,
+        "kind": "environment",
+        "trusted": false,
+        "digest": "de2ff87100efc0c40aeb1a5c1f56b1ba0cf13b9a57234157dc016137b5fa3243",
+        "created_at": "2026-12-27T05:26:54.881986+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 7.0685,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              7.0685,
+              7.8869,
+              6.1676,
+              7.5015,
+              5.832
+            ],
+            "seed": 1701
+          },
+          "createdAt": "2026-12-27T05:26:54.881813+00:00",
+          "hardware": "cpu",
+          "platform": "Windows-11-10.0.26300-SP0",
+          "profileId": "numpy-attention-v1",
+          "python": "3.14.2",
+          "repositoryBindingId": "repo_cpu_v1",
+          "repositoryRevision": "numpy-v1",
+          "signer": "unsigned-local-cpu",
+          "status": "ready",
+          "workload": {
+            "blas": "0.3.30",
+            "dtype": "float32",
+            "hardware": "cpu",
+            "kernel": "attention_projection",
+            "knobs": {
+              "columns": [
+                8,
+                16,
+                32,
+                64,
+                128,
+                256,
+                512
+              ],
+              "fuse": [
+                0,
+                1
+              ],
+              "pack": [
+                0,
+                1
+              ]
+            },
+            "numpy": "2.4.1",
+            "outputWidth": 512,
+            "parent": {
+              "candidateDigest": "a8d07aafc039425eaa302506613b66f07f6dd939553b89a2e98fd5458a0155fd",
+              "candidateId": "cand_work_15d762ee33f1_1_1",
+              "config": {
+                "inplace": 1,
+                "pack": 0,
+                "tile": 64
+              },
+              "contractDigest": "0662a67176608a7a593941395839ddb13a81316a3397dd84279f4574fe62e1d9",
+              "verificationDigest": "122ee3203f9ddd6f344bef84c8f3fd2ab9710be1e45b8cd347a5b947c3adc5cb",
+              "workId": "work_15d762ee33f1"
+            },
+            "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel",
+            "reference": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "samples": 5,
+            "shape": [
+              1024,
+              64
+            ],
+            "tolerance": {
+              "atol": 2e-05,
+              "rtol": 0.0002
+            },
+            "verificationPairs": 7
+          }
+        }
+      },
+      {
+        "evidence_id": "evi_12f589ba1f5a",
+        "work_id": "work_11a12d302787",
+        "trial_id": null,
+        "kind": "baseline",
+        "trusted": false,
+        "digest": "50abb6759dc73dabc9dfb03661db87f3b554daaa207a9892343b1d85c527c8ba",
+        "created_at": "2026-12-27T05:26:54.882057+00:00",
+        "payload": {
+          "config": {
+            "columns": 512,
+            "fuse": 0,
+            "pack": 0
+          },
+          "correctness": "pass",
+          "latencyMs": 7.0685,
+          "maxAbsError": 2.2334925681155582e-07,
+          "samplesMs": [
+            7.0685,
+            7.8869,
+            6.1676,
+            7.5015,
+            5.832
+          ],
+          "seed": 1701
+        }
+      },
+      {
+        "evidence_id": "evi_ef973d3418e7",
+        "work_id": "work_11a12d302787",
+        "trial_id": null,
+        "kind": "search_decision",
+        "trusted": false,
+        "digest": "cd8f5ade7ed796ecf46f4c252cd8cbbb58f663c4a773505267374b19ee738469",
+        "created_at": "2026-12-27T05:26:55.340476+00:00",
+        "payload": {
+          "anchorId": null,
+          "budgetAfter": 5,
+          "budgetBefore": 8,
+          "failedIds": [],
+          "generation": 1,
+          "inputs": [
+            "50abb6759dc73dabc9dfb03661db87f3b554daaa207a9892343b1d85c527c8ba"
+          ],
+          "policy": "local-neighbour-v2",
+          "rationale": "先比较不同参数组合。外部提案和匹配的历史配置优先，重复配置不占预算。",
+          "rejected": [],
+          "selected": [
+            "cand_work_11a12d302787_1_1",
+            "cand_work_11a12d302787_1_2",
+            "cand_work_11a12d302787_1_3"
+          ]
+        }
+      },
+      {
+        "evidence_id": "evi_91d81511eb3e",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_58971bb201f6",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "e8a0d1159461c8f113c8c1f3dbf363d38f03d2843b6369eee98aed381e5e365a",
+        "created_at": "2026-12-27T05:26:55.902052+00:00",
+        "payload": {
+          "candidate_digest": "bdc195e7731d24395616b2bc67af5f6539bea9ca22022f974a082ea1d5525013",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:55.901790+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 1,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 7.4714,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.4672,
+              6.1749,
+              7.8884,
+              7.4714,
+              6.8923
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_58971bb201f6",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_58971bb201f6",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_69cc22af0d49",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_f0a84d1584f0",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "f6bbebc06b51c1f89f5314bead2076a1a9ba9bc22bac76609b1b4b06a672d181",
+        "created_at": "2026-12-27T05:26:56.461216+00:00",
+        "payload": {
+          "candidate_digest": "d7e4f5bcf4d0f1e666191d46c9314b30a536984afc4f3daa27de4bda2e54d35a",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:56.461078+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 128,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.425,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.3914,
+              7.4652,
+              5.8377,
+              6.6666,
+              6.425
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_f0a84d1584f0",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_f0a84d1584f0",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_a3e4a791ca79",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_968d33d5a2a6",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "ae55209baef2fba9577411426d81c22c2a8571c2331202cf515d8de7706ef5a0",
+        "created_at": "2026-12-27T05:26:57.014552+00:00",
+        "payload": {
+          "candidate_digest": "626cd98f37a05d34022faf0fe9275a603834abfee90c25c94e44a882152c4b3e",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:57.014421+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.0502,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.1868,
+              5.9062,
+              6.0502,
+              6.5741,
+              5.6724
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_968d33d5a2a6",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_968d33d5a2a6",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_6b09a1288c95",
+        "work_id": "work_11a12d302787",
+        "trial_id": null,
+        "kind": "search_decision",
+        "trusted": false,
+        "digest": "b1c6afb5c829798f8517464faa10274782139a15d64f24ecf76c8725e6202237",
+        "created_at": "2026-12-27T05:26:57.487992+00:00",
+        "payload": {
+          "anchorId": "cand_work_11a12d302787_1_3",
+          "budgetAfter": 2,
+          "budgetBefore": 5,
+          "failedIds": [],
+          "generation": 2,
+          "inputs": [
+            "50abb6759dc73dabc9dfb03661db87f3b554daaa207a9892343b1d85c527c8ba",
+            "e8a0d1159461c8f113c8c1f3dbf363d38f03d2843b6369eee98aed381e5e365a",
+            "f6bbebc06b51c1f89f5314bead2076a1a9ba9bc22bac76609b1b4b06a672d181",
+            "ae55209baef2fba9577411426d81c22c2a8571c2331202cf515d8de7706ef5a0"
+          ],
+          "policy": "local-neighbour-v2",
+          "rationale": "以 #03 为起点，它是已通过检查的最快配置（6.050 ms）。优先改变一个参数。",
+          "rejected": [],
+          "selected": [
+            "cand_work_11a12d302787_2_1",
+            "cand_work_11a12d302787_2_2",
+            "cand_work_11a12d302787_2_3"
+          ]
+        }
+      },
+      {
+        "evidence_id": "evi_660dddeb0062",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_054b81d9e95f",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "8340b468487a52da8664a5f0d4122ceb7ffa2f45961c54560ebc20d615d71876",
+        "created_at": "2026-12-27T05:26:58.042320+00:00",
+        "payload": {
+          "candidate_digest": "0144946528dbd793ae6d842d74797a448f88121326812b252108abaaf20b4829",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:58.042179+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.6912,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              5.8338,
+              8.106,
+              5.9904,
+              6.6912,
+              7.5443
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_054b81d9e95f",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_054b81d9e95f",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_04bdf340bed8",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_a6c9b85f70a0",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "d18256e04e8593862d4e795ce91fa87473aaa610d5ad388a97ce0ae6ee0059cd",
+        "created_at": "2026-12-27T05:26:58.589513+00:00",
+        "payload": {
+          "candidate_digest": "1b74f006a471a57bd7a1ea588768ca447c690cf464c5933669466e7f8b885145",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:58.589356+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 1,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.822,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.822,
+              6.8247,
+              6.4834,
+              6.0479,
+              7.1334
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_a6c9b85f70a0",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_a6c9b85f70a0",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_2c032945cd20",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_6184b36c1ac8",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "a9293139a49e263ebad11b9a9e9187b42be4ab8fa80900fba37586350eb051a0",
+        "created_at": "2026-12-27T05:26:59.188302+00:00",
+        "payload": {
+          "candidate_digest": "19a248c1f9e00b63851537f6bb203d58be262707a0364bc157ca95feb772f620",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:26:59.188085+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 256,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 10.2019,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              18.9263,
+              10.2019,
+              9.2949,
+              13.6234,
+              9.7528
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_6184b36c1ac8",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_6184b36c1ac8",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_4b0ee6925d88",
+        "work_id": "work_11a12d302787",
+        "trial_id": null,
+        "kind": "search_decision",
+        "trusted": false,
+        "digest": "c30d1f5bcef5fc7d0e46551acc4e66016e9066598855b5d1c76bb5ced5db18e3",
+        "created_at": "2026-12-27T05:26:59.648160+00:00",
+        "payload": {
+          "anchorId": "cand_work_11a12d302787_1_3",
+          "budgetAfter": 0,
+          "budgetBefore": 2,
+          "failedIds": [],
+          "generation": 3,
+          "inputs": [
+            "50abb6759dc73dabc9dfb03661db87f3b554daaa207a9892343b1d85c527c8ba",
+            "e8a0d1159461c8f113c8c1f3dbf363d38f03d2843b6369eee98aed381e5e365a",
+            "f6bbebc06b51c1f89f5314bead2076a1a9ba9bc22bac76609b1b4b06a672d181",
+            "ae55209baef2fba9577411426d81c22c2a8571c2331202cf515d8de7706ef5a0",
+            "8340b468487a52da8664a5f0d4122ceb7ffa2f45961c54560ebc20d615d71876",
+            "d18256e04e8593862d4e795ce91fa87473aaa610d5ad388a97ce0ae6ee0059cd",
+            "a9293139a49e263ebad11b9a9e9187b42be4ab8fa80900fba37586350eb051a0"
+          ],
+          "policy": "local-neighbour-v2",
+          "rationale": "以 #03 为起点，它是已通过检查的最快配置（6.050 ms）。优先改变一个参数。",
+          "rejected": [
+            {
+              "config": {
+                "columns": 256,
+                "fuse": 0,
+                "pack": 0
+              },
+              "reason": "budget"
+            }
+          ],
+          "selected": [
+            "cand_work_11a12d302787_3_1",
+            "cand_work_11a12d302787_3_2"
+          ]
+        }
+      },
+      {
+        "evidence_id": "evi_f3f469375543",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_3727b72b773b",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "6aa22943f6f1cf94451251de38738188ba0a34226b16b5c532ec91f70b670838",
+        "created_at": "2026-12-27T05:27:00.192378+00:00",
+        "payload": {
+          "candidate_digest": "efa496cb1c59f91ec584fbd9a046ad2463ab35e5fa78194a3be3f8e334808fc5",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:27:00.192175+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 128,
+              "fuse": 1,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 6.2145,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              6.2145,
+              7.4033,
+              5.9312,
+              6.1112,
+              8.8239
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_3727b72b773b",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_3727b72b773b",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_8159f056fd94",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_8811289c2bef",
+        "kind": "measurement",
+        "trusted": false,
+        "digest": "19e4255ededf690b0097bfbd9d62d3bc350f9429c2969f33e4eeb2bef16ab9be",
+        "created_at": "2026-12-27T05:27:00.732035+00:00",
+        "payload": {
+          "candidate_digest": "f36219584191ee69e67df812ee3a680e9655abfa0aa0fa403982a5580369477d",
+          "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+          "created_at": "2026-12-27T05:27:00.731896+00:00",
+          "invariants": {
+            "contract": true,
+            "correctness": true
+          },
+          "kind": "measurement",
+          "metrics": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 1
+            },
+            "correctness": "pass",
+            "latencyMs": 5.886,
+            "maxAbsError": 2.2334925681155582e-07,
+            "samplesMs": [
+              8.0296,
+              5.886,
+              7.1233,
+              5.8797,
+              5.8738
+            ],
+            "seed": 1701
+          },
+          "profile_id": "numpy-attention-v1",
+          "receipt_id": "cpu_trial_8811289c2bef",
+          "signer": "unsigned-local-cpu",
+          "trial_id": "trial_8811289c2bef",
+          "trusted": false,
+          "work_id": "work_11a12d302787"
+        }
+      },
+      {
+        "evidence_id": "evi_6a732434b293",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_8811289c2bef",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "83962beb6c75d267c4cfc444eae2de382147ce3bfae665230def9aef11d00aca",
+        "created_at": "2026-12-27T05:27:01.350649+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 5.9536,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              5.9461,
+              6.2863,
+              6.2684,
+              6.5571,
+              5.8555,
+              5.6819,
+              5.9536
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_3_2",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.24817147647046994,
+            "pairs": 7,
+            "sigmaLogRatio": 0.11083983076329271,
+            "speedGain": -0.046447562303799095,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "f36219584191ee69e67df812ee3a680e9655abfa0aa0fa403982a5580369477d",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:01.350403+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 512,
+                "fuse": 0,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 6.2436,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 5.9536,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  5.9461,
+                  6.2863,
+                  6.2684,
+                  6.5571,
+                  5.8555,
+                  5.6819,
+                  5.9536
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                6.8597,
+                6.5916,
+                6.1002,
+                5.6313,
+                6.2285,
+                6.5677,
+                6.2436
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_8811289c2bef_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_8811289c2bef_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.06056
+        }
+      },
+      {
+        "evidence_id": "evi_ab3b57984e02",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_968d33d5a2a6",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "2aedf6168770c3bab3b7287e4f60abb1be6a94cfc7750aa5262bb2e4f41648c5",
+        "created_at": "2026-12-27T05:27:01.967744+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.5958,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              6.7887,
+              6.5958,
+              6.1248,
+              6.7254,
+              6.6723,
+              5.6513,
+              5.9042
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_1_3",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.21348167460883619,
+            "pairs": 7,
+            "sigmaLogRatio": 0.09674682240023909,
+            "speedGain": -0.0032791839818662183,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "626cd98f37a05d34022faf0fe9275a603834abfee90c25c94e44a882152c4b3e",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:01.967458+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 256,
+                "fuse": 1,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 6.6175,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 6.5958,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  6.7887,
+                  6.5958,
+                  6.1248,
+                  6.7254,
+                  6.6723,
+                  5.6513,
+                  5.9042
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                6.481,
+                7.0915,
+                5.7851,
+                6.0029,
+                6.7272,
+                7.5874,
+                6.6175
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_968d33d5a2a6_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_968d33d5a2a6_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.60643
+        }
+      },
+      {
+        "evidence_id": "evi_4b02d4b55199",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_3727b72b773b",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "947286d5e10f1b611bd1502f803a3efe831c42e9b95653cfb1af295895cedd1a",
+        "created_at": "2026-12-27T05:27:02.591493+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 7.1669,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              8.1845,
+              6.5429,
+              8.5619,
+              7.1669,
+              6.0751,
+              7.744,
+              6.0454
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_3_1",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.7430770555172408,
+            "pairs": 7,
+            "sigmaLogRatio": 0.2778259870595427,
+            "speedGain": -0.01722317449434352,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "efa496cb1c59f91ec584fbd9a046ad2463ab35e5fa78194a3be3f8e334808fc5",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:02.591299+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 128,
+                "fuse": 1,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 7.2925,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 7.1669,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  8.1845,
+                  6.5429,
+                  8.5619,
+                  7.1669,
+                  6.0751,
+                  7.744,
+                  6.0454
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                6.8634,
+                8.2314,
+                7.2925,
+                7.4757,
+                7.3035,
+                5.7876,
+                7.1512
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_3727b72b773b_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_3727b72b773b_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 6.091865
+        }
+      },
+      {
+        "evidence_id": "evi_25109c65e19c",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_f0a84d1584f0",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "c540de5c5fe397120509a65328ee333c4cb92dfc17c503dfcdfaf6817f5811b1",
+        "created_at": "2026-12-27T05:27:03.192754+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.1618,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              6.6003,
+              6.1618,
+              5.9975,
+              5.5335,
+              6.1147,
+              6.2779,
+              6.2697
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_1_2",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.3367450768045161,
+            "pairs": 7,
+            "sigmaLogRatio": 0.14511880594044568,
+            "speedGain": 0.03147075563293056,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "d7e4f5bcf4d0f1e666191d46c9314b30a536984afc4f3daa27de4bda2e54d35a",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:03.192563+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 128,
+                "fuse": 0,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 5.9738,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 6.1618,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  6.6003,
+                  6.1618,
+                  5.9975,
+                  5.5335,
+                  6.1147,
+                  6.2779,
+                  6.2697
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                5.9738,
+                5.6465,
+                6.5197,
+                6.6588,
+                5.8836,
+                5.4713,
+                6.6531
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_f0a84d1584f0_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_f0a84d1584f0_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.2375300000000005
+        }
+      },
+      {
+        "evidence_id": "evi_c929b69f2e2f",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_054b81d9e95f",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "a2fd25607d296e2ecec3648af5f72a7dd5a145ec8d38fb274ae1dcb69218e421",
+        "created_at": "2026-12-27T05:27:03.806719+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.3034,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              5.9961,
+              6.974,
+              6.3034,
+              5.6864,
+              5.4733,
+              6.8305,
+              6.6182
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_2_1",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.47166930128421564,
+            "pairs": 7,
+            "sigmaLogRatio": 0.19319866780665562,
+            "speedGain": 0.010111693348076045,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "0144946528dbd793ae6d842d74797a448f88121326812b252108abaaf20b4829",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:03.806521+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 512,
+                "fuse": 1,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 6.2403,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 6.3034,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  5.9961,
+                  6.974,
+                  6.3034,
+                  5.6864,
+                  5.4733,
+                  6.8305,
+                  6.6182
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                6.9142,
+                5.8015,
+                6.3805,
+                7.0292,
+                5.6588,
+                5.8263,
+                6.2403
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_054b81d9e95f_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_054b81d9e95f_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.357889999999999
+        }
+      },
+      {
+        "evidence_id": "evi_0685d8cadb43",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_a6c9b85f70a0",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "a615253340bcea4ad0fc4015effbdb1c9aaf9b37df8e8e27b1270a7eb1805c48",
+        "created_at": "2026-12-27T05:27:04.419433+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 6.4018,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              6.4018,
+              6.1254,
+              6.4507,
+              7.4864,
+              5.937,
+              5.8418,
+              6.4027
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_2_2",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.4857771155829686,
+            "pairs": 7,
+            "sigmaLogRatio": 0.19796897276626768,
+            "speedGain": -0.04184751698745781,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "1b74f006a471a57bd7a1ea588768ca447c690cf464c5933669466e7f8b885145",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:04.419210+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 256,
+                "fuse": 1,
+                "pack": 0
+              },
+              "correctness": "pass",
+              "latencyMs": 6.6814,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 6.4018,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  6.4018,
+                  6.1254,
+                  6.4507,
+                  7.4864,
+                  5.937,
+                  5.8418,
+                  6.4027
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                7.2147,
+                7.7388,
+                6.0964,
+                6.6814,
+                6.5632,
+                7.0689,
+                6.1832
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_a6c9b85f70a0_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_a6c9b85f70a0_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.441529999999999
+        }
+      },
+      {
+        "evidence_id": "evi_27f26147c7ef",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_58971bb201f6",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "7e940ec97e75db903f050035139e99d93e3b9834d67b10e148e57644a1e81040",
+        "created_at": "2026-12-27T05:27:05.032030+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 5.9255,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              5.9255,
+              5.537,
+              5.6174,
+              6.3488,
+              6.3741,
+              5.6994,
+              6.2817
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_1_1",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.413835052212904,
+            "pairs": 7,
+            "sigmaLogRatio": 0.17315295367753797,
+            "speedGain": -0.040249433106575916,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "bdc195e7731d24395616b2bc67af5f6539bea9ca22022f974a082ea1d5525013",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:05.031500+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 512,
+                "fuse": 1,
+                "pack": 0
+              },
+              "correctness": "pass",
+              "latencyMs": 6.174,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 5.9255,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  5.9255,
+                  5.537,
+                  5.6174,
+                  6.3488,
+                  6.3741,
+                  5.6994,
+                  6.2817
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                7.2883,
+                6.4281,
+                5.6202,
+                5.6518,
+                6.174,
+                7.1979,
+                5.7423
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_58971bb201f6_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_58971bb201f6_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.036675000000001
+        }
+      },
+      {
+        "evidence_id": "evi_a030a2e21f7e",
+        "work_id": "work_11a12d302787",
+        "trial_id": "trial_6184b36c1ac8",
+        "kind": "verification",
+        "trusted": false,
+        "digest": "49a0dfbc138eeacbb98dadda56ec4b1551a036ec21db348e5aef75d7d4aaa775",
+        "created_at": "2026-12-27T05:27:05.641713+00:00",
+        "payload": {
+          "baseline": {
+            "config": {
+              "columns": 512,
+              "fuse": 0,
+              "pack": 0
+            },
+            "correctness": "pass",
+            "latencyMs": 5.9396,
+            "maxAbsError": 5.292476949469993e-07,
+            "samplesMs": [
+              6.505,
+              6.0447,
+              5.8621,
+              6.0872,
+              5.7512,
+              5.9396,
+              5.8419
+            ],
+            "seed": 2402
+          },
+          "candidateId": "cand_work_11a12d302787_2_3",
+          "checksPassed": true,
+          "gate": {
+            "noiseCleared": false,
+            "noiseMargin": 0.11191910459889903,
+            "pairs": 7,
+            "sigmaLogRatio": 0.05304372275964524,
+            "speedGain": -0.01450141032022556,
+            "targetMet": false
+          },
+          "passed": false,
+          "receipt": {
+            "candidate_digest": "19a248c1f9e00b63851537f6bb203d58be262707a0364bc157ca95feb772f620",
+            "contract_digest": "b47fbf38c8dd0cc8c9f35e2682310bb92516b54ce519c70a7dcec8ec2485349f",
+            "created_at": "2026-12-27T05:27:05.641519+00:00",
+            "invariants": {
+              "contract": true,
+              "correctness": true
+            },
+            "kind": "verification",
+            "metrics": {
+              "config": {
+                "columns": 256,
+                "fuse": 0,
+                "pack": 1
+              },
+              "correctness": "pass",
+              "latencyMs": 6.027,
+              "maxAbsError": 5.292476949469993e-07,
+              "pairedBaseline": {
+                "config": {
+                  "columns": 512,
+                  "fuse": 0,
+                  "pack": 0
+                },
+                "correctness": "pass",
+                "latencyMs": 5.9396,
+                "maxAbsError": 5.292476949469993e-07,
+                "samplesMs": [
+                  6.505,
+                  6.0447,
+                  5.8621,
+                  6.0872,
+                  5.7512,
+                  5.9396,
+                  5.8419
+                ],
+                "seed": 2402
+              },
+              "samplesMs": [
+                6.027,
+                5.6625,
+                6.5131,
+                6.2547,
+                5.504,
+                5.7036,
+                6.8462
+              ],
+              "seed": 2402
+            },
+            "profile_id": "numpy-attention-v1",
+            "receipt_id": "cpu_trial_6184b36c1ac8_verify",
+            "signer": "unsigned-local-cpu",
+            "trial_id": "trial_6184b36c1ac8_verify",
+            "trusted": false,
+            "work_id": "work_11a12d302787"
+          },
+          "targetMs": 5.04866
+        }
+      }
+    ],
+    "approvals": [],
+    "verification": null
+  },
+  "digest": "66e9a14e297c884794bc6d31635e27cf2e3c51f99f8f52d586592955fc1190d5"
+}

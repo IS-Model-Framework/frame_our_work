@@ -1,0 +1,1613 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T09:43:49Z",
+  "title": "Design System: Frame Our Work",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Catppuccin Latte Blue",
+        "canonical": "#1e66f5",
+        "tonalRamp": [
+          "oklch(20% 0.08 262)",
+          "oklch(30% 0.14 262)",
+          "oklch(42% 0.19 262)",
+          "oklch(54% 0.22 262)",
+          "oklch(64% 0.18 262)",
+          "oklch(76% 0.12 262)",
+          "oklch(87% 0.06 262)",
+          "oklch(95% 0.02 262)"
+        ]
+      },
+      "primary-hover": {
+        "role": "primary",
+        "displayName": "Deep Latte Blue",
+        "canonical": "#1752cc",
+        "tonalRamp": [
+          "oklch(18% 0.08 263)",
+          "oklch(28% 0.13 263)",
+          "oklch(38% 0.17 263)",
+          "oklch(47% 0.19 263)",
+          "oklch(59% 0.16 263)",
+          "oklch(72% 0.11 263)",
+          "oklch(85% 0.05 263)",
+          "oklch(95% 0.02 263)"
+        ]
+      },
+      "primary-soft": {
+        "role": "primary",
+        "displayName": "Latte Blue Wash",
+        "canonical": "#e6effe",
+        "tonalRamp": [
+          "oklch(22% 0.03 260)",
+          "oklch(34% 0.04 260)",
+          "oklch(46% 0.05 260)",
+          "oklch(58% 0.05 260)",
+          "oklch(70% 0.05 260)",
+          "oklch(82% 0.04 260)",
+          "oklch(91% 0.03 260)",
+          "oklch(96% 0.015 260)"
+        ]
+      },
+      "primary-border": {
+        "role": "primary",
+        "displayName": "Latte Blue Border",
+        "canonical": "#a8c5fb",
+        "tonalRamp": [
+          "oklch(22% 0.05 261)",
+          "oklch(33% 0.07 261)",
+          "oklch(45% 0.09 261)",
+          "oklch(57% 0.10 261)",
+          "oklch(69% 0.10 261)",
+          "oklch(81% 0.08 261)",
+          "oklch(89% 0.05 261)",
+          "oklch(96% 0.02 261)"
+        ]
+      },
+      "primary-dark": {
+        "role": "primary",
+        "displayName": "Catppuccin Mocha Blue",
+        "canonical": "#89b4fa",
+        "tonalRamp": [
+          "oklch(20% 0.05 258)",
+          "oklch(31% 0.08 258)",
+          "oklch(43% 0.11 258)",
+          "oklch(56% 0.13 258)",
+          "oklch(68% 0.13 258)",
+          "oklch(77% 0.11 258)",
+          "oklch(87% 0.06 258)",
+          "oklch(95% 0.02 258)"
+        ]
+      },
+      "primary-hover-dark": {
+        "role": "primary",
+        "displayName": "Bright Mocha Blue",
+        "canonical": "#a5c6fc",
+        "tonalRamp": [
+          "oklch(20% 0.04 258)",
+          "oklch(32% 0.07 258)",
+          "oklch(45% 0.09 258)",
+          "oklch(58% 0.11 258)",
+          "oklch(70% 0.10 258)",
+          "oklch(82% 0.09 258)",
+          "oklch(90% 0.05 258)",
+          "oklch(96% 0.02 258)"
+        ]
+      },
+      "primary-ink-dark": {
+        "role": "primary",
+        "displayName": "Catppuccin Mocha Crust",
+        "canonical": "#11111b",
+        "tonalRamp": [
+          "oklch(18% 0.02 280)",
+          "oklch(26% 0.025 280)",
+          "oklch(38% 0.025 280)",
+          "oklch(50% 0.022 280)",
+          "oklch(62% 0.018 280)",
+          "oklch(74% 0.014 280)",
+          "oklch(86% 0.008 280)",
+          "oklch(95% 0.004 280)"
+        ]
+      },
+      "primary-soft-dark": {
+        "role": "primary",
+        "displayName": "Mocha Blue Wash",
+        "canonical": "rgba(137, 180, 250, 0.14)",
+        "tonalRamp": [
+          "oklch(19% 0.03 258)",
+          "oklch(28% 0.05 258)",
+          "oklch(40% 0.07 258)",
+          "oklch(52% 0.08 258)",
+          "oklch(64% 0.08 258)",
+          "oklch(76% 0.06 258)",
+          "oklch(88% 0.03 258)",
+          "oklch(95% 0.015 258)"
+        ]
+      },
+      "primary-border-dark": {
+        "role": "primary",
+        "displayName": "Mocha Blue Border",
+        "canonical": "rgba(137, 180, 250, 0.42)",
+        "tonalRamp": [
+          "oklch(20% 0.04 258)",
+          "oklch(30% 0.07 258)",
+          "oklch(42% 0.09 258)",
+          "oklch(54% 0.11 258)",
+          "oklch(66% 0.11 258)",
+          "oklch(78% 0.09 258)",
+          "oklch(88% 0.05 258)",
+          "oklch(95% 0.02 258)"
+        ]
+      },
+      "ctp-teal-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Teal",
+        "canonical": "#179299",
+        "tonalRamp": [
+          "oklch(20% 0.05 202)",
+          "oklch(32% 0.08 202)",
+          "oklch(45% 0.10 202)",
+          "oklch(59% 0.11 202)",
+          "oklch(70% 0.10 202)",
+          "oklch(80% 0.08 202)",
+          "oklch(89% 0.05 202)",
+          "oklch(96% 0.02 202)"
+        ]
+      },
+      "ctp-teal-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Teal",
+        "canonical": "#94e2d5",
+        "tonalRamp": [
+          "oklch(21% 0.04 180)",
+          "oklch(33% 0.06 180)",
+          "oklch(46% 0.08 180)",
+          "oklch(59% 0.09 180)",
+          "oklch(72% 0.09 180)",
+          "oklch(84% 0.08 180)",
+          "oklch(91% 0.05 180)",
+          "oklch(96% 0.02 180)"
+        ]
+      },
+      "ctp-sapphire-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Sapphire",
+        "canonical": "#209fb5",
+        "tonalRamp": [
+          "oklch(20% 0.05 214)",
+          "oklch(32% 0.08 214)",
+          "oklch(46% 0.10 214)",
+          "oklch(62% 0.11 214)",
+          "oklch(73% 0.10 214)",
+          "oklch(82% 0.08 214)",
+          "oklch(90% 0.04 214)",
+          "oklch(96% 0.02 214)"
+        ]
+      },
+      "ctp-sapphire-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Sapphire",
+        "canonical": "#74c7ec",
+        "tonalRamp": [
+          "oklch(20% 0.04 224)",
+          "oklch(32% 0.07 224)",
+          "oklch(45% 0.09 224)",
+          "oklch(58% 0.10 224)",
+          "oklch(70% 0.10 224)",
+          "oklch(79% 0.09 224)",
+          "oklch(89% 0.05 224)",
+          "oklch(96% 0.02 224)"
+        ]
+      },
+      "ctp-sky-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Sky",
+        "canonical": "#04a5e5",
+        "tonalRamp": [
+          "oklch(20% 0.05 232)",
+          "oklch(32% 0.09 232)",
+          "oklch(46% 0.12 232)",
+          "oklch(65% 0.14 232)",
+          "oklch(75% 0.12 232)",
+          "oklch(84% 0.09 232)",
+          "oklch(91% 0.05 232)",
+          "oklch(96% 0.02 232)"
+        ]
+      },
+      "ctp-sky-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Sky",
+        "canonical": "#89dceb",
+        "tonalRamp": [
+          "oklch(21% 0.04 206)",
+          "oklch(33% 0.06 206)",
+          "oklch(46% 0.08 206)",
+          "oklch(60% 0.09 206)",
+          "oklch(72% 0.09 206)",
+          "oklch(83% 0.08 206)",
+          "oklch(90% 0.04 206)",
+          "oklch(96% 0.02 206)"
+        ]
+      },
+      "ctp-green-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Green",
+        "canonical": "#40a02b",
+        "tonalRamp": [
+          "oklch(21% 0.06 140)",
+          "oklch(33% 0.10 140)",
+          "oklch(47% 0.14 140)",
+          "oklch(62% 0.17 140)",
+          "oklch(72% 0.14 140)",
+          "oklch(82% 0.10 140)",
+          "oklch(90% 0.05 140)",
+          "oklch(96% 0.02 140)"
+        ]
+      },
+      "ctp-green-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Green",
+        "canonical": "#a6e3a1",
+        "tonalRamp": [
+          "oklch(21% 0.04 142)",
+          "oklch(33% 0.07 142)",
+          "oklch(46% 0.09 142)",
+          "oklch(60% 0.10 142)",
+          "oklch(73% 0.10 142)",
+          "oklch(85% 0.09 142)",
+          "oklch(91% 0.05 142)",
+          "oklch(96% 0.02 142)"
+        ]
+      },
+      "ctp-yellow-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Yellow",
+        "canonical": "#df8e1d",
+        "tonalRamp": [
+          "oklch(22% 0.05 72)",
+          "oklch(35% 0.08 72)",
+          "oklch(49% 0.12 72)",
+          "oklch(69% 0.15 72)",
+          "oklch(78% 0.13 72)",
+          "oklch(86% 0.09 72)",
+          "oklch(92% 0.05 72)",
+          "oklch(97% 0.02 72)"
+        ]
+      },
+      "ctp-yellow-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Yellow",
+        "canonical": "#f9e2af",
+        "tonalRamp": [
+          "oklch(23% 0.03 86)",
+          "oklch(36% 0.05 86)",
+          "oklch(49% 0.07 86)",
+          "oklch(63% 0.08 86)",
+          "oklch(76% 0.08 86)",
+          "oklch(87% 0.07 86)",
+          "oklch(92% 0.05 86)",
+          "oklch(97% 0.02 86)"
+        ]
+      },
+      "ctp-peach-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Peach",
+        "canonical": "#fe640b",
+        "tonalRamp": [
+          "oklch(22% 0.07 43)",
+          "oklch(35% 0.12 43)",
+          "oklch(49% 0.16 43)",
+          "oklch(67% 0.21 43)",
+          "oklch(76% 0.16 43)",
+          "oklch(84% 0.11 43)",
+          "oklch(91% 0.05 43)",
+          "oklch(96% 0.02 43)"
+        ]
+      },
+      "ctp-peach-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Peach",
+        "canonical": "#fab387",
+        "tonalRamp": [
+          "oklch(22% 0.04 52)",
+          "oklch(34% 0.07 52)",
+          "oklch(47% 0.09 52)",
+          "oklch(61% 0.11 52)",
+          "oklch(73% 0.11 52)",
+          "oklch(81% 0.10 52)",
+          "oklch(90% 0.05 52)",
+          "oklch(96% 0.02 52)"
+        ]
+      },
+      "ctp-red-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Red",
+        "canonical": "#d20f39",
+        "tonalRamp": [
+          "oklch(20% 0.08 15)",
+          "oklch(32% 0.14 15)",
+          "oklch(45% 0.19 15)",
+          "oklch(54% 0.21 15)",
+          "oklch(66% 0.17 15)",
+          "oklch(78% 0.11 15)",
+          "oklch(89% 0.06 15)",
+          "oklch(96% 0.02 15)"
+        ]
+      },
+      "ctp-red-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Red",
+        "canonical": "#f38ba8",
+        "tonalRamp": [
+          "oklch(21% 0.05 5)",
+          "oklch(33% 0.08 5)",
+          "oklch(46% 0.11 5)",
+          "oklch(59% 0.13 5)",
+          "oklch(72% 0.13 5)",
+          "oklch(78% 0.12 5)",
+          "oklch(88% 0.06 5)",
+          "oklch(96% 0.02 5)"
+        ]
+      },
+      "ctp-mauve-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Mauve",
+        "canonical": "#8839ef",
+        "tonalRamp": [
+          "oklch(20% 0.09 296)",
+          "oklch(32% 0.15 296)",
+          "oklch(44% 0.21 296)",
+          "oklch(54% 0.24 296)",
+          "oklch(66% 0.19 296)",
+          "oklch(78% 0.12 296)",
+          "oklch(89% 0.06 296)",
+          "oklch(96% 0.02 296)"
+        ]
+      },
+      "ctp-mauve-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Mauve",
+        "canonical": "#cba6f7",
+        "tonalRamp": [
+          "oklch(21% 0.05 299)",
+          "oklch(33% 0.09 299)",
+          "oklch(46% 0.12 299)",
+          "oklch(60% 0.14 299)",
+          "oklch(72% 0.14 299)",
+          "oklch(80% 0.12 299)",
+          "oklch(89% 0.06 299)",
+          "oklch(96% 0.02 299)"
+        ]
+      },
+      "ctp-lavender-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Lavender",
+        "canonical": "#7287fd",
+        "tonalRamp": [
+          "oklch(21% 0.07 272)",
+          "oklch(33% 0.12 272)",
+          "oklch(46% 0.16 272)",
+          "oklch(64% 0.18 272)",
+          "oklch(74% 0.15 272)",
+          "oklch(83% 0.10 272)",
+          "oklch(90% 0.05 272)",
+          "oklch(96% 0.02 272)"
+        ]
+      },
+      "ctp-lavender-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Lavender",
+        "canonical": "#b4befe",
+        "tonalRamp": [
+          "oklch(21% 0.04 274)",
+          "oklch(33% 0.07 274)",
+          "oklch(46% 0.10 274)",
+          "oklch(60% 0.11 274)",
+          "oklch(73% 0.11 274)",
+          "oklch(82% 0.10 274)",
+          "oklch(90% 0.05 274)",
+          "oklch(96% 0.02 274)"
+        ]
+      },
+      "ctp-pink-light": {
+        "role": "secondary",
+        "displayName": "Catppuccin Latte Pink",
+        "canonical": "#ea76cb",
+        "tonalRamp": [
+          "oklch(21% 0.06 335)",
+          "oklch(34% 0.10 335)",
+          "oklch(47% 0.14 335)",
+          "oklch(68% 0.17 335)",
+          "oklch(77% 0.14 335)",
+          "oklch(85% 0.10 335)",
+          "oklch(91% 0.05 335)",
+          "oklch(96% 0.02 335)"
+        ]
+      },
+      "ctp-pink-dark": {
+        "role": "secondary",
+        "displayName": "Catppuccin Mocha Pink",
+        "canonical": "#f5c2e7",
+        "tonalRamp": [
+          "oklch(22% 0.04 334)",
+          "oklch(34% 0.06 334)",
+          "oklch(47% 0.08 334)",
+          "oklch(61% 0.09 334)",
+          "oklch(74% 0.09 334)",
+          "oklch(84% 0.08 334)",
+          "oklch(91% 0.05 334)",
+          "oklch(96% 0.02 334)"
+        ]
+      },
+      "ok-fg-light": {
+        "role": "tertiary",
+        "displayName": "Verified Ok Ink (Light)",
+        "canonical": "#1b6e28",
+        "tonalRamp": [
+          "oklch(19% 0.06 144)",
+          "oklch(30% 0.10 144)",
+          "oklch(44% 0.13 144)",
+          "oklch(55% 0.13 144)",
+          "oklch(67% 0.11 144)",
+          "oklch(79% 0.08 144)",
+          "oklch(89% 0.04 144)",
+          "oklch(96% 0.02 144)"
+        ]
+      },
+      "ok-bg-light": {
+        "role": "tertiary",
+        "displayName": "Verified Ok Wash (Light)",
+        "canonical": "#e6f6e9",
+        "tonalRamp": [
+          "oklch(21% 0.03 144)",
+          "oklch(33% 0.04 144)",
+          "oklch(46% 0.05 144)",
+          "oklch(59% 0.05 144)",
+          "oklch(72% 0.04 144)",
+          "oklch(84% 0.04 144)",
+          "oklch(93% 0.03 144)",
+          "oklch(97% 0.015 144)"
+        ]
+      },
+      "ok-border-light": {
+        "role": "tertiary",
+        "displayName": "Verified Ok Border (Light)",
+        "canonical": "#9fd8a9",
+        "tonalRamp": [
+          "oklch(21% 0.04 144)",
+          "oklch(33% 0.06 144)",
+          "oklch(46% 0.08 144)",
+          "oklch(59% 0.09 144)",
+          "oklch(72% 0.08 144)",
+          "oklch(82% 0.07 144)",
+          "oklch(91% 0.04 144)",
+          "oklch(96% 0.02 144)"
+        ]
+      },
+      "warn-fg-light": {
+        "role": "tertiary",
+        "displayName": "Attention Amber Ink (Light)",
+        "canonical": "#8c5206",
+        "tonalRamp": [
+          "oklch(21% 0.06 66)",
+          "oklch(34% 0.09 66)",
+          "oklch(46% 0.12 66)",
+          "oklch(58% 0.12 66)",
+          "oklch(70% 0.10 66)",
+          "oklch(81% 0.07 66)",
+          "oklch(90% 0.04 66)",
+          "oklch(96% 0.02 66)"
+        ]
+      },
+      "warn-bg-light": {
+        "role": "tertiary",
+        "displayName": "Attention Amber Wash (Light)",
+        "canonical": "#fdf3dc",
+        "tonalRamp": [
+          "oklch(22% 0.03 82)",
+          "oklch(35% 0.04 82)",
+          "oklch(48% 0.05 82)",
+          "oklch(61% 0.05 82)",
+          "oklch(74% 0.05 82)",
+          "oklch(86% 0.04 82)",
+          "oklch(94% 0.03 82)",
+          "oklch(98% 0.015 82)"
+        ]
+      },
+      "warn-border-light": {
+        "role": "tertiary",
+        "displayName": "Attention Amber Border (Light)",
+        "canonical": "#ecc87a",
+        "tonalRamp": [
+          "oklch(22% 0.04 82)",
+          "oklch(35% 0.06 82)",
+          "oklch(48% 0.08 82)",
+          "oklch(61% 0.10 82)",
+          "oklch(74% 0.10 82)",
+          "oklch(83% 0.09 82)",
+          "oklch(91% 0.05 82)",
+          "oklch(97% 0.02 82)"
+        ]
+      },
+      "err-fg-light": {
+        "role": "tertiary",
+        "displayName": "Failure Crimson Ink (Light)",
+        "canonical": "#a81232",
+        "tonalRamp": [
+          "oklch(19% 0.07 14)",
+          "oklch(31% 0.13 14)",
+          "oklch(44% 0.17 14)",
+          "oklch(55% 0.17 14)",
+          "oklch(67% 0.14 14)",
+          "oklch(79% 0.09 14)",
+          "oklch(89% 0.05 14)",
+          "oklch(96% 0.02 14)"
+        ]
+      },
+      "err-bg-light": {
+        "role": "tertiary",
+        "displayName": "Failure Crimson Wash (Light)",
+        "canonical": "#fde9ee",
+        "tonalRamp": [
+          "oklch(21% 0.03 10)",
+          "oklch(34% 0.04 10)",
+          "oklch(47% 0.05 10)",
+          "oklch(60% 0.05 10)",
+          "oklch(73% 0.04 10)",
+          "oklch(85% 0.04 10)",
+          "oklch(93% 0.03 10)",
+          "oklch(97% 0.015 10)"
+        ]
+      },
+      "err-border-light": {
+        "role": "tertiary",
+        "displayName": "Failure Crimson Border (Light)",
+        "canonical": "#f0a7b8",
+        "tonalRamp": [
+          "oklch(21% 0.04 10)",
+          "oklch(34% 0.06 10)",
+          "oklch(47% 0.08 10)",
+          "oklch(60% 0.09 10)",
+          "oklch(72% 0.09 10)",
+          "oklch(80% 0.08 10)",
+          "oklch(90% 0.04 10)",
+          "oklch(96% 0.02 10)"
+        ]
+      },
+      "info-fg-light": {
+        "role": "tertiary",
+        "displayName": "Profile Info Ink (Light)",
+        "canonical": "#0e6372",
+        "tonalRamp": [
+          "oklch(19% 0.05 212)",
+          "oklch(31% 0.07 212)",
+          "oklch(44% 0.08 212)",
+          "oklch(56% 0.09 212)",
+          "oklch(68% 0.08 212)",
+          "oklch(80% 0.06 212)",
+          "oklch(90% 0.03 212)",
+          "oklch(96% 0.015 212)"
+        ]
+      },
+      "info-bg-light": {
+        "role": "tertiary",
+        "displayName": "Profile Info Wash (Light)",
+        "canonical": "#e4f4f7",
+        "tonalRamp": [
+          "oklch(21% 0.02 212)",
+          "oklch(34% 0.03 212)",
+          "oklch(47% 0.04 212)",
+          "oklch(60% 0.04 212)",
+          "oklch(73% 0.04 212)",
+          "oklch(85% 0.03 212)",
+          "oklch(93% 0.025 212)",
+          "oklch(97% 0.01 212)"
+        ]
+      },
+      "info-border-light": {
+        "role": "tertiary",
+        "displayName": "Profile Info Border (Light)",
+        "canonical": "#98d3de",
+        "tonalRamp": [
+          "oklch(21% 0.03 212)",
+          "oklch(34% 0.05 212)",
+          "oklch(47% 0.07 212)",
+          "oklch(60% 0.08 212)",
+          "oklch(72% 0.07 212)",
+          "oklch(82% 0.06 212)",
+          "oklch(90% 0.04 212)",
+          "oklch(96% 0.015 212)"
+        ]
+      },
+      "mauve-fg-light": {
+        "role": "tertiary",
+        "displayName": "Draft Mauve Ink (Light)",
+        "canonical": "#6624bf",
+        "tonalRamp": [
+          "oklch(19% 0.08 296)",
+          "oklch(31% 0.14 296)",
+          "oklch(43% 0.19 296)",
+          "oklch(55% 0.18 296)",
+          "oklch(67% 0.15 296)",
+          "oklch(79% 0.10 296)",
+          "oklch(89% 0.05 296)",
+          "oklch(96% 0.02 296)"
+        ]
+      },
+      "mauve-bg-light": {
+        "role": "tertiary",
+        "displayName": "Draft Mauve Wash (Light)",
+        "canonical": "#f1e9fe",
+        "tonalRamp": [
+          "oklch(21% 0.03 296)",
+          "oklch(34% 0.04 296)",
+          "oklch(47% 0.05 296)",
+          "oklch(60% 0.05 296)",
+          "oklch(73% 0.05 296)",
+          "oklch(85% 0.04 296)",
+          "oklch(93% 0.03 296)",
+          "oklch(97% 0.015 296)"
+        ]
+      },
+      "mauve-border-light": {
+        "role": "tertiary",
+        "displayName": "Draft Mauve Border (Light)",
+        "canonical": "#cab0f7",
+        "tonalRamp": [
+          "oklch(21% 0.04 296)",
+          "oklch(34% 0.07 296)",
+          "oklch(47% 0.09 296)",
+          "oklch(60% 0.10 296)",
+          "oklch(72% 0.10 296)",
+          "oklch(80% 0.09 296)",
+          "oklch(90% 0.05 296)",
+          "oklch(96% 0.02 296)"
+        ]
+      },
+      "ok-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Verified Ok Wash (Dark)",
+        "canonical": "rgba(166, 227, 161, 0.12)",
+        "tonalRamp": [
+          "oklch(19% 0.03 142)",
+          "oklch(29% 0.05 142)",
+          "oklch(41% 0.06 142)",
+          "oklch(53% 0.07 142)",
+          "oklch(65% 0.07 142)",
+          "oklch(77% 0.06 142)",
+          "oklch(88% 0.03 142)",
+          "oklch(95% 0.015 142)"
+        ]
+      },
+      "ok-border-dark": {
+        "role": "tertiary",
+        "displayName": "Verified Ok Border (Dark)",
+        "canonical": "rgba(166, 227, 161, 0.36)",
+        "tonalRamp": [
+          "oklch(20% 0.04 142)",
+          "oklch(31% 0.06 142)",
+          "oklch(43% 0.08 142)",
+          "oklch(56% 0.09 142)",
+          "oklch(69% 0.09 142)",
+          "oklch(80% 0.08 142)",
+          "oklch(89% 0.04 142)",
+          "oklch(95% 0.02 142)"
+        ]
+      },
+      "warn-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Attention Amber Wash (Dark)",
+        "canonical": "rgba(249, 226, 175, 0.12)",
+        "tonalRamp": [
+          "oklch(20% 0.02 86)",
+          "oklch(31% 0.04 86)",
+          "oklch(43% 0.05 86)",
+          "oklch(56% 0.06 86)",
+          "oklch(68% 0.06 86)",
+          "oklch(80% 0.05 86)",
+          "oklch(89% 0.03 86)",
+          "oklch(96% 0.015 86)"
+        ]
+      },
+      "warn-border-dark": {
+        "role": "tertiary",
+        "displayName": "Attention Amber Border (Dark)",
+        "canonical": "rgba(249, 226, 175, 0.36)",
+        "tonalRamp": [
+          "oklch(21% 0.03 86)",
+          "oklch(33% 0.05 86)",
+          "oklch(45% 0.07 86)",
+          "oklch(58% 0.08 86)",
+          "oklch(71% 0.08 86)",
+          "oklch(82% 0.07 86)",
+          "oklch(90% 0.04 86)",
+          "oklch(96% 0.02 86)"
+        ]
+      },
+      "err-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Failure Crimson Wash (Dark)",
+        "canonical": "rgba(243, 139, 168, 0.13)",
+        "tonalRamp": [
+          "oklch(19% 0.03 5)",
+          "oklch(30% 0.05 5)",
+          "oklch(42% 0.07 5)",
+          "oklch(55% 0.08 5)",
+          "oklch(67% 0.08 5)",
+          "oklch(79% 0.06 5)",
+          "oklch(89% 0.03 5)",
+          "oklch(96% 0.015 5)"
+        ]
+      },
+      "err-border-dark": {
+        "role": "tertiary",
+        "displayName": "Failure Crimson Border (Dark)",
+        "canonical": "rgba(243, 139, 168, 0.38)",
+        "tonalRamp": [
+          "oklch(20% 0.04 5)",
+          "oklch(31% 0.07 5)",
+          "oklch(44% 0.09 5)",
+          "oklch(57% 0.11 5)",
+          "oklch(69% 0.11 5)",
+          "oklch(80% 0.09 5)",
+          "oklch(89% 0.05 5)",
+          "oklch(96% 0.02 5)"
+        ]
+      },
+      "info-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Profile Info Wash (Dark)",
+        "canonical": "rgba(148, 226, 213, 0.12)",
+        "tonalRamp": [
+          "oklch(19% 0.02 180)",
+          "oklch(30% 0.04 180)",
+          "oklch(42% 0.06 180)",
+          "oklch(55% 0.06 180)",
+          "oklch(68% 0.06 180)",
+          "oklch(80% 0.05 180)",
+          "oklch(89% 0.03 180)",
+          "oklch(96% 0.015 180)"
+        ]
+      },
+      "info-border-dark": {
+        "role": "tertiary",
+        "displayName": "Profile Info Border (Dark)",
+        "canonical": "rgba(148, 226, 213, 0.35)",
+        "tonalRamp": [
+          "oklch(20% 0.03 180)",
+          "oklch(32% 0.05 180)",
+          "oklch(44% 0.07 180)",
+          "oklch(57% 0.08 180)",
+          "oklch(70% 0.08 180)",
+          "oklch(81% 0.07 180)",
+          "oklch(90% 0.04 180)",
+          "oklch(96% 0.015 180)"
+        ]
+      },
+      "mauve-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Draft Mauve Wash (Dark)",
+        "canonical": "rgba(203, 166, 247, 0.13)",
+        "tonalRamp": [
+          "oklch(19% 0.03 299)",
+          "oklch(30% 0.06 299)",
+          "oklch(42% 0.08 299)",
+          "oklch(55% 0.09 299)",
+          "oklch(67% 0.09 299)",
+          "oklch(79% 0.07 299)",
+          "oklch(89% 0.04 299)",
+          "oklch(96% 0.015 299)"
+        ]
+      },
+      "mauve-border-dark": {
+        "role": "tertiary",
+        "displayName": "Draft Mauve Border (Dark)",
+        "canonical": "rgba(203, 166, 247, 0.38)",
+        "tonalRamp": [
+          "oklch(20% 0.04 299)",
+          "oklch(32% 0.07 299)",
+          "oklch(44% 0.10 299)",
+          "oklch(57% 0.11 299)",
+          "oklch(70% 0.11 299)",
+          "oklch(80% 0.09 299)",
+          "oklch(89% 0.05 299)",
+          "oklch(96% 0.02 299)"
+        ]
+      },
+      "terminal-bg-light": {
+        "role": "tertiary",
+        "displayName": "Contract Terminal Slate (Light)",
+        "canonical": "#181c26",
+        "tonalRamp": [
+          "oklch(17% 0.02 264)",
+          "oklch(24% 0.024 264)",
+          "oklch(34% 0.024 264)",
+          "oklch(46% 0.022 264)",
+          "oklch(58% 0.018 264)",
+          "oklch(72% 0.014 264)",
+          "oklch(85% 0.008 264)",
+          "oklch(95% 0.004 264)"
+        ]
+      },
+      "terminal-border-light": {
+        "role": "tertiary",
+        "displayName": "Contract Terminal Border (Light)",
+        "canonical": "#2c3345",
+        "tonalRamp": [
+          "oklch(19% 0.022 264)",
+          "oklch(28% 0.028 264)",
+          "oklch(38% 0.030 264)",
+          "oklch(50% 0.026 264)",
+          "oklch(62% 0.022 264)",
+          "oklch(75% 0.015 264)",
+          "oklch(86% 0.009 264)",
+          "oklch(95% 0.004 264)"
+        ]
+      },
+      "terminal-bg-dark": {
+        "role": "tertiary",
+        "displayName": "Contract Terminal Obsidian (Dark)",
+        "canonical": "#11131b",
+        "tonalRamp": [
+          "oklch(16% 0.018 268)",
+          "oklch(24% 0.022 268)",
+          "oklch(35% 0.022 268)",
+          "oklch(47% 0.020 268)",
+          "oklch(60% 0.016 268)",
+          "oklch(73% 0.012 268)",
+          "oklch(85% 0.008 268)",
+          "oklch(95% 0.004 268)"
+        ]
+      },
+      "terminal-border-dark": {
+        "role": "tertiary",
+        "displayName": "Contract Terminal Border (Dark)",
+        "canonical": "#2a2f3e",
+        "tonalRamp": [
+          "oklch(18% 0.020 268)",
+          "oklch(28% 0.025 268)",
+          "oklch(39% 0.026 268)",
+          "oklch(51% 0.023 268)",
+          "oklch(63% 0.019 268)",
+          "oklch(75% 0.014 268)",
+          "oklch(86% 0.008 268)",
+          "oklch(95% 0.004 268)"
+        ]
+      },
+      "ground-light": {
+        "role": "neutral",
+        "displayName": "Nordic Drafting Ground (Light)",
+        "canonical": "#eef0f4",
+        "tonalRamp": [
+          "oklch(20% 0.012 258)",
+          "oklch(32% 0.014 258)",
+          "oklch(45% 0.015 258)",
+          "oklch(58% 0.014 258)",
+          "oklch(71% 0.012 258)",
+          "oklch(83% 0.010 258)",
+          "oklch(92% 0.008 258)",
+          "oklch(96% 0.005 258)"
+        ]
+      },
+      "rail-light": {
+        "role": "neutral",
+        "displayName": "Matte Navigation Rail (Light)",
+        "canonical": "#e5e8ee",
+        "tonalRamp": [
+          "oklch(20% 0.013 258)",
+          "oklch(32% 0.015 258)",
+          "oklch(45% 0.016 258)",
+          "oklch(58% 0.015 258)",
+          "oklch(71% 0.013 258)",
+          "oklch(83% 0.011 258)",
+          "oklch(91% 0.009 258)",
+          "oklch(96% 0.005 258)"
+        ]
+      },
+      "surface-recessed-light": {
+        "role": "neutral",
+        "displayName": "Recessed Header Paper (Light)",
+        "canonical": "#f6f7fa",
+        "tonalRamp": [
+          "oklch(20% 0.010 258)",
+          "oklch(33% 0.012 258)",
+          "oklch(46% 0.012 258)",
+          "oklch(59% 0.011 258)",
+          "oklch(72% 0.010 258)",
+          "oklch(84% 0.008 258)",
+          "oklch(93% 0.006 258)",
+          "oklch(98% 0.004 258)"
+        ]
+      },
+      "surface-light": {
+        "role": "neutral",
+        "displayName": "Crisp Module White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(18% 0.000 0)",
+          "oklch(30% 0.000 0)",
+          "oklch(43% 0.000 0)",
+          "oklch(57% 0.000 0)",
+          "oklch(70% 0.000 0)",
+          "oklch(83% 0.000 0)",
+          "oklch(93% 0.000 0)",
+          "oklch(99% 0.000 0)"
+        ]
+      },
+      "surface-hover-light": {
+        "role": "neutral",
+        "displayName": "Cool Slate Hover (Light)",
+        "canonical": "#edf0f6",
+        "tonalRamp": [
+          "oklch(20% 0.014 260)",
+          "oklch(32% 0.016 260)",
+          "oklch(45% 0.017 260)",
+          "oklch(58% 0.016 260)",
+          "oklch(71% 0.014 260)",
+          "oklch(83% 0.012 260)",
+          "oklch(92% 0.010 260)",
+          "oklch(97% 0.005 260)"
+        ]
+      },
+      "surface-active-light": {
+        "role": "neutral",
+        "displayName": "Cool Slate Active (Light)",
+        "canonical": "#e2e8f5",
+        "tonalRamp": [
+          "oklch(20% 0.018 262)",
+          "oklch(32% 0.022 262)",
+          "oklch(45% 0.024 262)",
+          "oklch(58% 0.023 262)",
+          "oklch(71% 0.020 262)",
+          "oklch(83% 0.016 262)",
+          "oklch(91% 0.013 262)",
+          "oklch(96% 0.007 262)"
+        ]
+      },
+      "border-light": {
+        "role": "neutral",
+        "displayName": "Architectural Hairline Border (Light)",
+        "canonical": "#cfd5e0",
+        "tonalRamp": [
+          "oklch(21% 0.016 260)",
+          "oklch(33% 0.020 260)",
+          "oklch(46% 0.022 260)",
+          "oklch(59% 0.021 260)",
+          "oklch(72% 0.019 260)",
+          "oklch(83% 0.016 260)",
+          "oklch(91% 0.011 260)",
+          "oklch(96% 0.005 260)"
+        ]
+      },
+      "border-subtle-light": {
+        "role": "neutral",
+        "displayName": "Internal Rule Hairline (Light)",
+        "canonical": "#e2e6ee",
+        "tonalRamp": [
+          "oklch(21% 0.014 260)",
+          "oklch(33% 0.016 260)",
+          "oklch(46% 0.018 260)",
+          "oklch(59% 0.017 260)",
+          "oklch(72% 0.015 260)",
+          "oklch(84% 0.012 260)",
+          "oklch(92% 0.009 260)",
+          "oklch(96% 0.005 260)"
+        ]
+      },
+      "border-strong-light": {
+        "role": "neutral",
+        "displayName": "Interactive Rule Border (Light)",
+        "canonical": "#b4bdcd",
+        "tonalRamp": [
+          "oklch(21% 0.020 260)",
+          "oklch(33% 0.024 260)",
+          "oklch(46% 0.027 260)",
+          "oklch(59% 0.026 260)",
+          "oklch(72% 0.024 260)",
+          "oklch(80% 0.021 260)",
+          "oklch(90% 0.013 260)",
+          "oklch(96% 0.006 260)"
+        ]
+      },
+      "ink-light": {
+        "role": "neutral",
+        "displayName": "Drafting Graphite Ink (Light)",
+        "canonical": "#1a1d24",
+        "tonalRamp": [
+          "oklch(21% 0.016 262)",
+          "oklch(31% 0.018 262)",
+          "oklch(42% 0.018 262)",
+          "oklch(54% 0.016 262)",
+          "oklch(66% 0.014 262)",
+          "oklch(78% 0.010 262)",
+          "oklch(88% 0.006 262)",
+          "oklch(96% 0.003 262)"
+        ]
+      },
+      "ink-secondary-light": {
+        "role": "neutral",
+        "displayName": "Secondary Slate Ink (Light)",
+        "canonical": "#343b4c",
+        "tonalRamp": [
+          "oklch(21% 0.022 264)",
+          "oklch(33% 0.028 264)",
+          "oklch(44% 0.028 264)",
+          "oklch(56% 0.024 264)",
+          "oklch(68% 0.020 264)",
+          "oklch(79% 0.015 264)",
+          "oklch(89% 0.009 264)",
+          "oklch(96% 0.004 264)"
+        ]
+      },
+      "ink-muted-light": {
+        "role": "neutral",
+        "displayName": "Muted Label Ink (Light)",
+        "canonical": "#525b6e",
+        "tonalRamp": [
+          "oklch(21% 0.022 264)",
+          "oklch(33% 0.026 264)",
+          "oklch(46% 0.028 264)",
+          "oklch(58% 0.026 264)",
+          "oklch(70% 0.022 264)",
+          "oklch(81% 0.016 264)",
+          "oklch(90% 0.009 264)",
+          "oklch(96% 0.004 264)"
+        ]
+      },
+      "ink-dim-light": {
+        "role": "neutral",
+        "displayName": "Dim Metadata Ink (Light)",
+        "canonical": "#636c80",
+        "tonalRamp": [
+          "oklch(21% 0.022 264)",
+          "oklch(33% 0.026 264)",
+          "oklch(46% 0.028 264)",
+          "oklch(54% 0.028 264)",
+          "oklch(68% 0.024 264)",
+          "oklch(80% 0.017 264)",
+          "oklch(90% 0.010 264)",
+          "oklch(96% 0.004 264)"
+        ]
+      },
+      "code-bg-light": {
+        "role": "neutral",
+        "displayName": "Inline Code Inset (Light)",
+        "canonical": "#f3f5f9",
+        "tonalRamp": [
+          "oklch(21% 0.012 260)",
+          "oklch(33% 0.014 260)",
+          "oklch(46% 0.015 260)",
+          "oklch(59% 0.014 260)",
+          "oklch(72% 0.012 260)",
+          "oklch(84% 0.010 260)",
+          "oklch(93% 0.007 260)",
+          "oklch(97% 0.004 260)"
+        ]
+      },
+      "code-ink-light": {
+        "role": "neutral",
+        "displayName": "Code Slate Ink (Light)",
+        "canonical": "#273043",
+        "tonalRamp": [
+          "oklch(20% 0.024 262)",
+          "oklch(31% 0.030 262)",
+          "oklch(43% 0.030 262)",
+          "oklch(55% 0.026 262)",
+          "oklch(67% 0.021 262)",
+          "oklch(79% 0.015 262)",
+          "oklch(89% 0.009 262)",
+          "oklch(96% 0.004 262)"
+        ]
+      },
+      "ctp-text-light": {
+        "role": "neutral",
+        "displayName": "Catppuccin Latte Icon Text",
+        "canonical": "#4c4f69",
+        "tonalRamp": [
+          "oklch(21% 0.024 278)",
+          "oklch(33% 0.030 278)",
+          "oklch(44% 0.032 278)",
+          "oklch(56% 0.028 278)",
+          "oklch(68% 0.023 278)",
+          "oklch(80% 0.016 278)",
+          "oklch(89% 0.009 278)",
+          "oklch(96% 0.004 278)"
+        ]
+      },
+      "ctp-subtext-light": {
+        "role": "neutral",
+        "displayName": "Catppuccin Latte Icon Subtext",
+        "canonical": "#6c6f85",
+        "tonalRamp": [
+          "oklch(21% 0.020 278)",
+          "oklch(34% 0.025 278)",
+          "oklch(46% 0.027 278)",
+          "oklch(55% 0.026 278)",
+          "oklch(68% 0.022 278)",
+          "oklch(80% 0.016 278)",
+          "oklch(90% 0.009 278)",
+          "oklch(96% 0.004 278)"
+        ]
+      },
+      "attention-light": {
+        "role": "neutral",
+        "displayName": "Pending Row Warm Tint (Light)",
+        "canonical": "#fffbf0",
+        "tonalRamp": [
+          "oklch(22% 0.016 86)",
+          "oklch(35% 0.020 86)",
+          "oklch(48% 0.022 86)",
+          "oklch(61% 0.021 86)",
+          "oklch(74% 0.019 86)",
+          "oklch(86% 0.016 86)",
+          "oklch(94% 0.013 86)",
+          "oklch(98% 0.009 86)"
+        ]
+      },
+      "ground-dark": {
+        "role": "neutral",
+        "displayName": "Nordic Graphite Ground (Dark)",
+        "canonical": "#15171e",
+        "tonalRamp": [
+          "oklch(17% 0.016 266)",
+          "oklch(26% 0.020 266)",
+          "oklch(37% 0.020 266)",
+          "oklch(49% 0.018 266)",
+          "oklch(62% 0.015 266)",
+          "oklch(74% 0.011 266)",
+          "oklch(86% 0.007 266)",
+          "oklch(95% 0.003 266)"
+        ]
+      },
+      "rail-dark": {
+        "role": "neutral",
+        "displayName": "Matte Navigation Rail (Dark)",
+        "canonical": "#101218",
+        "tonalRamp": [
+          "oklch(16% 0.015 266)",
+          "oklch(25% 0.018 266)",
+          "oklch(36% 0.018 266)",
+          "oklch(48% 0.016 266)",
+          "oklch(61% 0.014 266)",
+          "oklch(74% 0.010 266)",
+          "oklch(86% 0.006 266)",
+          "oklch(95% 0.003 266)"
+        ]
+      },
+      "topbar-dark": {
+        "role": "neutral",
+        "displayName": "Sticky Topbar Slate (Dark)",
+        "canonical": "#181b24",
+        "tonalRamp": [
+          "oklch(18% 0.018 266)",
+          "oklch(27% 0.022 266)",
+          "oklch(38% 0.022 266)",
+          "oklch(50% 0.020 266)",
+          "oklch(62% 0.016 266)",
+          "oklch(75% 0.012 266)",
+          "oklch(86% 0.007 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Flush Module Slate (Dark)",
+        "canonical": "#1d202a",
+        "tonalRamp": [
+          "oklch(19% 0.020 266)",
+          "oklch(28% 0.024 266)",
+          "oklch(39% 0.024 266)",
+          "oklch(51% 0.021 266)",
+          "oklch(63% 0.018 266)",
+          "oklch(75% 0.013 266)",
+          "oklch(86% 0.008 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "surface-recessed-dark": {
+        "role": "neutral",
+        "displayName": "Recessed Header Slate (Dark)",
+        "canonical": "#232734",
+        "tonalRamp": [
+          "oklch(20% 0.022 266)",
+          "oklch(29% 0.026 266)",
+          "oklch(40% 0.026 266)",
+          "oklch(52% 0.023 266)",
+          "oklch(64% 0.019 266)",
+          "oklch(76% 0.014 266)",
+          "oklch(87% 0.008 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "surface-hover-dark": {
+        "role": "neutral",
+        "displayName": "Hover Slate (Dark)",
+        "canonical": "#2a2f3f",
+        "tonalRamp": [
+          "oklch(20% 0.024 266)",
+          "oklch(31% 0.028 266)",
+          "oklch(42% 0.029 266)",
+          "oklch(54% 0.026 266)",
+          "oklch(66% 0.021 266)",
+          "oklch(77% 0.015 266)",
+          "oklch(88% 0.009 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "surface-active-dark": {
+        "role": "neutral",
+        "displayName": "Active Press Slate (Dark)",
+        "canonical": "#27324b",
+        "tonalRamp": [
+          "oklch(20% 0.032 262)",
+          "oklch(31% 0.044 262)",
+          "oklch(43% 0.048 262)",
+          "oklch(55% 0.043 262)",
+          "oklch(67% 0.035 262)",
+          "oklch(78% 0.024 262)",
+          "oklch(88% 0.014 262)",
+          "oklch(95% 0.006 262)"
+        ]
+      },
+      "border-dark": {
+        "role": "neutral",
+        "displayName": "Architectural Hairline Border (Dark)",
+        "canonical": "#2f3547",
+        "tonalRamp": [
+          "oklch(20% 0.024 266)",
+          "oklch(32% 0.030 266)",
+          "oklch(44% 0.031 266)",
+          "oklch(56% 0.027 266)",
+          "oklch(68% 0.022 266)",
+          "oklch(79% 0.016 266)",
+          "oklch(89% 0.009 266)",
+          "oklch(96% 0.004 266)"
+        ]
+      },
+      "border-subtle-dark": {
+        "role": "neutral",
+        "displayName": "Internal Rule Hairline (Dark)",
+        "canonical": "#252a38",
+        "tonalRamp": [
+          "oklch(19% 0.020 266)",
+          "oklch(30% 0.025 266)",
+          "oklch(41% 0.026 266)",
+          "oklch(53% 0.023 266)",
+          "oklch(65% 0.019 266)",
+          "oklch(77% 0.014 266)",
+          "oklch(88% 0.008 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "border-strong-dark": {
+        "role": "neutral",
+        "displayName": "Interactive Rule Border (Dark)",
+        "canonical": "#434b63",
+        "tonalRamp": [
+          "oklch(21% 0.026 266)",
+          "oklch(33% 0.032 266)",
+          "oklch(42% 0.035 266)",
+          "oklch(55% 0.032 266)",
+          "oklch(67% 0.026 266)",
+          "oklch(79% 0.018 266)",
+          "oklch(89% 0.011 266)",
+          "oklch(96% 0.005 266)"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Crisp Ice Ink (Dark)",
+        "canonical": "#e4e9f5",
+        "tonalRamp": [
+          "oklch(20% 0.016 264)",
+          "oklch(33% 0.019 264)",
+          "oklch(46% 0.020 264)",
+          "oklch(59% 0.020 264)",
+          "oklch(72% 0.018 264)",
+          "oklch(84% 0.015 264)",
+          "oklch(93% 0.012 264)",
+          "oklch(97% 0.006 264)"
+        ]
+      },
+      "ink-secondary-dark": {
+        "role": "neutral",
+        "displayName": "Secondary Mist Ink (Dark)",
+        "canonical": "#c2cae0",
+        "tonalRamp": [
+          "oklch(20% 0.020 264)",
+          "oklch(33% 0.024 264)",
+          "oklch(46% 0.026 264)",
+          "oklch(59% 0.026 264)",
+          "oklch(72% 0.024 264)",
+          "oklch(84% 0.021 264)",
+          "oklch(92% 0.013 264)",
+          "oklch(96% 0.006 264)"
+        ]
+      },
+      "ink-muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted Slate Ink (Dark)",
+        "canonical": "#98a2ba",
+        "tonalRamp": [
+          "oklch(20% 0.020 264)",
+          "oklch(33% 0.025 264)",
+          "oklch(46% 0.027 264)",
+          "oklch(59% 0.027 264)",
+          "oklch(71% 0.025 264)",
+          "oklch(82% 0.020 264)",
+          "oklch(91% 0.011 264)",
+          "oklch(96% 0.005 264)"
+        ]
+      },
+      "ink-dim-dark": {
+        "role": "neutral",
+        "displayName": "Dim Metadata Ink (Dark)",
+        "canonical": "#7f89a3",
+        "tonalRamp": [
+          "oklch(20% 0.022 264)",
+          "oklch(33% 0.027 264)",
+          "oklch(46% 0.030 264)",
+          "oklch(62% 0.030 264)",
+          "oklch(73% 0.025 264)",
+          "oklch(83% 0.018 264)",
+          "oklch(91% 0.010 264)",
+          "oklch(96% 0.005 264)"
+        ]
+      },
+      "code-bg-dark": {
+        "role": "neutral",
+        "displayName": "Code Inset Slate (Dark)",
+        "canonical": "#151821",
+        "tonalRamp": [
+          "oklch(17% 0.018 266)",
+          "oklch(26% 0.022 266)",
+          "oklch(37% 0.022 266)",
+          "oklch(49% 0.020 266)",
+          "oklch(62% 0.016 266)",
+          "oklch(74% 0.012 266)",
+          "oklch(86% 0.007 266)",
+          "oklch(95% 0.004 266)"
+        ]
+      },
+      "ctp-text-dark": {
+        "role": "neutral",
+        "displayName": "Catppuccin Mocha Text",
+        "canonical": "#cdd6f4",
+        "tonalRamp": [
+          "oklch(20% 0.024 270)",
+          "oklch(33% 0.030 270)",
+          "oklch(46% 0.034 270)",
+          "oklch(59% 0.034 270)",
+          "oklch(72% 0.032 270)",
+          "oklch(84% 0.028 270)",
+          "oklch(91% 0.019 270)",
+          "oklch(96% 0.008 270)"
+        ]
+      },
+      "ctp-subtext-dark": {
+        "role": "neutral",
+        "displayName": "Catppuccin Mocha Subtext0",
+        "canonical": "#a6adc8",
+        "tonalRamp": [
+          "oklch(20% 0.020 272)",
+          "oklch(33% 0.025 272)",
+          "oklch(46% 0.028 272)",
+          "oklch(59% 0.028 272)",
+          "oklch(74% 0.026 272)",
+          "oklch(83% 0.020 272)",
+          "oklch(91% 0.011 272)",
+          "oklch(96% 0.005 272)"
+        ]
+      },
+      "attention-dark": {
+        "role": "neutral",
+        "displayName": "Pending Row Amber Tint (Dark)",
+        "canonical": "rgba(249, 226, 175, 0.06)",
+        "tonalRamp": [
+          "oklch(19% 0.018 86)",
+          "oklch(30% 0.028 86)",
+          "oklch(42% 0.036 86)",
+          "oklch(55% 0.042 86)",
+          "oklch(68% 0.042 86)",
+          "oklch(80% 0.035 86)",
+          "oklch(90% 0.022 86)",
+          "oklch(96% 0.010 86)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Page Headline",
+        "purpose": "Primary workbench page titles (h1), trial result headline, and Operations counter figures."
+      },
+      "metric": {
+        "displayName": "KPI Metric Readout",
+        "purpose": "Tabular figures inside the 4-column flush KPI strip (.metrics dd)."
+      },
+      "title": {
+        "displayName": "Section Title",
+        "purpose": "Module and section headers (h2), work-group titles, and Stage Inspector header."
+      },
+      "body": {
+        "displayName": "Workbench Body",
+        "purpose": "Default Simplified Chinese and English prose across tables, specs, and guidance."
+      },
+      "control": {
+        "displayName": "Control & Nav",
+        "purpose": "Buttons, navigation items, tabs, form fields, and tertiary headings."
+      },
+      "label": {
+        "displayName": "Micro Label & Status",
+        "purpose": "KPI captions, table column headers, status pills, and workflow legend items."
+      },
+      "mono": {
+        "displayName": "Technical Monospace",
+        "purpose": "Contract JSON, version pills, stage indices (01-09), trial tags, code, and SVG axis values."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "duration-fast",
+        "value": "120ms ease",
+        "purpose": "Task table row background highlight transition."
+      },
+      {
+        "name": "duration-control",
+        "value": "140ms ease",
+        "purpose": "Default transition for buttons, inputs, choice cards, group chevrons, and DAG stage plates."
+      },
+      {
+        "name": "inspector-enter",
+        "value": "160ms ease-out",
+        "purpose": "Stage Inspector slide-in animation (opacity 0.72->1, translateX 4px->0)."
+      },
+      {
+        "name": "pulse-running",
+        "value": "1.5s ease-in-out infinite",
+        "purpose": "Subtle opacity and scale pulse on live .running status dots; disabled under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      { "name": "compact-desktop", "value": "1180px" },
+      { "name": "inspector-stack", "value": "1140px" },
+      { "name": "table-cards", "value": "1120px" },
+      { "name": "narrow-desktop", "value": "1000px" },
+      { "name": "dag-grid", "value": "980px" },
+      { "name": "ops-stack", "value": "900px" },
+      { "name": "tablet", "value": "790px" },
+      { "name": "mobile", "value": "560px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast solid brand CTA used for creating tasks, freezing contracts, and primary run actions; forces crisp monochrome icon strokes across Light and Dark themes.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"currentColor\" d=\"M8 3.2v9.6M3.2 8h9.6\"/></svg><span>新建任务</span></button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; padding: 5px 12px; border: 1px solid var(--brand, #1e66f5); border-radius: var(--radius-sm, 5px); background: var(--brand, #1e66f5); color: var(--brand-ink, #ffffff); font: 600 13px/1.4 var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; transition: background-color 0.14s ease, border-color 0.14s ease; } .ds-btn-primary:hover { background: var(--brand-hover, #1752cc); border-color: var(--brand-hover, #1752cc); } .ds-btn-primary:active { filter: brightness(0.95); } .ds-btn-primary:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary & Ghost Buttons",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Bordered default surface action paired with a borderless ghost button carrying Catppuccin-tinted 16x16 stroke icons.",
+      "html": "<div class=\"ds-btn-row\"><button type=\"button\" class=\"ds-btn-secondary\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-peach, #fe640b)\" d=\"m10.8 2.4 2.8 2.8-7.4 7.4-3.4.6.6-3.4Z\"/><path stroke=\"var(--ctp-text, #4c4f69)\" d=\"m9.2 4 2.8 2.8\"/></svg><span>编辑模板</span></button><button type=\"button\" class=\"ds-btn-ghost\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-sapphire, #209fb5)\" d=\"M13.2 7.2A5.3 5.3 0 1 0 12 11.8\"/><path stroke=\"var(--ctp-blue, #1e66f5)\" d=\"M13.4 3.5v3.8H9.6\"/></svg><span>刷新</span></button></div>",
+      "css": ".ds-btn-row { display: inline-flex; align-items: center; gap: 8px; } .ds-btn-secondary, .ds-btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; border-radius: var(--radius-sm, 5px); font: 550 13px/1.4 var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); cursor: pointer; white-space: nowrap; transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease; } .ds-btn-secondary { padding: 5px 12px; background: var(--surface, #ffffff); color: var(--ink, #1a1d24); border: 1px solid var(--border, #cfd5e0); } .ds-btn-secondary:hover { background: var(--surface-hover, #edf0f6); border-color: var(--border-strong, #b4bdcd); } .ds-btn-secondary:active { background: var(--surface-active, #e2e8f5); } .ds-btn-ghost { padding: 5px 10px; background: transparent; color: var(--muted, #525b6e); border: 1px solid transparent; } .ds-btn-ghost:hover { background: var(--surface-hover, #edf0f6); border-color: var(--border-subtle, #e2e6ee); color: var(--ink, #1a1d24); } .ds-btn-secondary:focus-visible, .ds-btn-ghost:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; }"
+    },
+    {
+      "name": "Search & Segmented Filter Bar",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Hub toolbar combining a recessed icon-prefixed search input with a crisp segmented ownership toggle.",
+      "html": "<div class=\"ds-filterbar\"><div class=\"ds-search-wrap\"><svg class=\"ds-search-ic\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"7\" cy=\"7\" r=\"4.6\" stroke=\"var(--ctp-sapphire, #209fb5)\"/><path stroke=\"var(--ctp-text, #4c4f69)\" d=\"m10.5 10.5 3.2 3.2\"/></svg><input type=\"search\" class=\"ds-search-input\" placeholder=\"搜索任务、仓库、节点或负责人\" aria-label=\"搜索任务\"/></div><div class=\"ds-seg\" role=\"group\" aria-label=\"负责人筛选\"><button type=\"button\" class=\"ds-seg-btn\" aria-pressed=\"true\">全部</button><button type=\"button\" class=\"ds-seg-btn\" aria-pressed=\"false\">我负责的</button></div></div>",
+      "css": ".ds-filterbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: var(--surface, #ffffff); border: 1px solid var(--border, #cfd5e0); border-radius: var(--radius, 7px); font-family: var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); } .ds-search-wrap { position: relative; flex: 1 1 220px; min-width: 180px; } .ds-search-ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; } .ds-search-input { width: 100%; padding: 6px 10px 6px 32px; font-size: 13px; color: var(--ink, #1a1d24); background: var(--surface-2, #f6f7fa); border: 1px solid var(--border-subtle, #e2e6ee); border-radius: var(--radius-sm, 5px); transition: border-color 0.14s ease; } .ds-search-input::placeholder { color: var(--dim, #636c80); } .ds-search-input:hover { border-color: var(--border-strong, #b4bdcd); } .ds-search-input:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; } .ds-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--surface-2, #f6f7fa); border: 1px solid var(--border-subtle, #e2e6ee); border-radius: var(--radius-sm, 5px); } .ds-seg-btn { min-height: 27px; padding: 2px 12px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted, #525b6e); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease; } .ds-seg-btn:hover { color: var(--ink, #1a1d24); } .ds-seg-btn[aria-pressed=\"true\"] { background: var(--surface, #ffffff); border-color: var(--border, #cfd5e0); color: var(--ink, #1a1d24); font-weight: 600; } .ds-seg-btn:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; }"
+    },
+    {
+      "name": "Workflow Status Pills",
+      "kind": "chip",
+      "refersTo": "status-pill-active",
+      "description": "High-contrast WCAG AA status badges with 7px semantic dots encoding the five contract and execution states.",
+      "html": "<div class=\"ds-pill-row\"><span class=\"ds-status ds-status-run\">待运行</span><span class=\"ds-status ds-status-warn\">待确认</span><span class=\"ds-status ds-status-ok\">已归档</span><span class=\"ds-status ds-status-err\">未达标</span><span class=\"ds-status ds-status-draft\">待审合同</span></div>",
+      "css": ".ds-pill-row { display: inline-flex; flex-wrap: wrap; gap: 8px; font-family: var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); } .ds-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: var(--radius-sm, 5px); border: 1px solid var(--sborder); background: var(--wash); color: var(--text); font-size: 11.5px; font-weight: 600; white-space: nowrap; } .ds-status::before { content: \"\"; width: 7px; height: 7px; border-radius: 50%; background: var(--dot); flex: none; } .ds-status-run { --dot: var(--ctp-blue, #1e66f5); --text: var(--brand, #1e66f5); --wash: var(--brand-soft, #e6effe); --sborder: var(--brand-border, #a8c5fb); } .ds-status-warn { --dot: var(--ctp-yellow, #df8e1d); --text: var(--warn-fg, #8c5206); --wash: var(--warn-bg, #fdf3dc); --sborder: var(--warn-border, #ecc87a); } .ds-status-ok { --dot: var(--ctp-green, #40a02b); --text: var(--ok-fg, #1b6e28); --wash: var(--ok-bg, #e6f6e9); --sborder: var(--ok-border, #9fd8a9); } .ds-status-err { --dot: var(--ctp-red, #d20f39); --text: var(--err-fg, #a81232); --wash: var(--err-bg, #fde9ee); --sborder: var(--err-border, #f0a7b8); } .ds-status-draft { --dot: var(--ctp-mauve, #8839ef); --text: var(--mauve-fg, #6624bf); --wash: var(--mauve-bg, #f1e9fe); --sborder: var(--mauve-border, #cab0f7); }"
+    },
+    {
+      "name": "Flush 4-Column KPI Strip",
+      "kind": "card",
+      "refersTo": "kpi-strip",
+      "description": "Single-frame architectural KPI module divided by 1px internal hairlines with tabular readouts and Catppuccin label icons.",
+      "html": "<dl class=\"ds-metrics\"><div class=\"ds-metric-cell\"><dt><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-text, #4c4f69)\" d=\"M3.2 2h6.6l3 3v9H3.2Z\"/><path stroke=\"var(--ctp-blue, #1e66f5)\" d=\"M9.8 2v3h3M5.4 8.2h5.2M5.4 10.8h3.4\"/><path stroke=\"var(--ctp-green, #40a02b)\" d=\"m9.6 11.4 1.1 1.1 2.2-2.2\"/></svg>待审阅与确认</dt><dd>2</dd><small>合同草稿与复测待确认</small></div><div class=\"ds-metric-cell\"><dt><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-green, #40a02b)\" d=\"M4.5 3.2v9.6L12.8 8Z\"/></svg>执行与复测中</dt><dd>2</dd><small>运行、搜索与独立复跑</small></div><div class=\"ds-metric-cell\"><dt><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"2.5\" width=\"12\" height=\"3.2\" rx=\"1\" stroke=\"var(--ctp-blue, #1e66f5)\"/><path stroke=\"var(--ctp-text, #4c4f69)\" d=\"M3.2 5.7v6.9c0 .7.6 1.2 1.2 1.2h7.2c.6 0 1.2-.5 1.2-1.2V5.7\"/><path stroke=\"var(--ctp-green, #40a02b)\" d=\"M6.4 9.2h3.2\"/></svg>已归档与写入</dt><dd>2</dd><small>可沉淀技能与经验节点</small></div><div class=\"ds-metric-cell ds-metric-accent\"><dt><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-green, #40a02b)\" d=\"M2 5.2 8 2.2l6 3-6 3-6-3Z\"/><path stroke=\"var(--ctp-teal, #179299)\" d=\"m2 8.2 6 3 6-3\"/><path stroke=\"var(--ctp-sapphire, #209fb5)\" d=\"m2 11.2 6 3 6-3\"/></svg>有效经验资产</dt><dd>4</dd><small>Memory / 技能 / 可复用节点</small></div></dl>",
+      "css": ".ds-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; background: var(--surface, #ffffff); border: 1px solid var(--border, #cfd5e0); border-radius: var(--radius, 7px); overflow: hidden; font-family: var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); font-variant-numeric: tabular-nums; } .ds-metric-cell { padding: 13px 16px; border-left: 1px solid var(--border-subtle, #e2e6ee); min-width: 0; } .ds-metric-cell:first-child { border-left: 0; } .ds-metric-cell dt { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted, #525b6e); } .ds-metric-cell dd { margin: 5px 0 3px; font-size: 20px; font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; color: var(--ink, #1a1d24); } .ds-metric-cell.ds-metric-accent dd { color: var(--brand, #1e66f5); } .ds-metric-cell small { display: block; font-size: 11.5px; color: var(--dim, #636c80); }"
+    },
+    {
+      "name": "Sidebar Navigation Rail",
+      "kind": "nav",
+      "refersTo": "nav-rail",
+      "description": "Matte left-rail view list where the active destination lifts into a crisp bordered surface plate.",
+      "html": "<nav class=\"ds-rail-nav\" aria-label=\"工作台\"><button type=\"button\" class=\"ds-rail-item ds-is-active\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"2\" width=\"5\" height=\"5\" rx=\"1.2\" stroke=\"var(--ctp-blue, #1e66f5)\"/><rect x=\"9\" y=\"2\" width=\"5\" height=\"5\" rx=\"1.2\" stroke=\"var(--ctp-teal, #179299)\"/><rect x=\"2\" y=\"9\" width=\"5\" height=\"5\" rx=\"1.2\" stroke=\"var(--ctp-peach, #fe640b)\"/><rect x=\"9\" y=\"9\" width=\"5\" height=\"5\" rx=\"1.2\" stroke=\"var(--ctp-mauve, #8839ef)\"/></svg><span>全部任务</span></button><button type=\"button\" class=\"ds-rail-item\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-peach, #fe640b)\" d=\"M1.5 8.5h2.7l1.7-4.7 2.6 8.4 1.9-4.7h4.1\"/><circle cx=\"13.8\" cy=\"7.5\" r=\"1\" fill=\"var(--ctp-red, #d20f39)\" stroke=\"none\"/></svg><span>Operations</span></button><button type=\"button\" class=\"ds-rail-item\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-mauve, #8839ef)\" d=\"M4.5 5.2v5.6m7-5.6c0 3.2-7 1.8-7 5.6\"/><circle cx=\"4.5\" cy=\"3.6\" r=\"1.6\" stroke=\"var(--ctp-blue, #1e66f5)\"/><circle cx=\"11.5\" cy=\"3.6\" r=\"1.6\" stroke=\"var(--ctp-teal, #179299)\"/><circle cx=\"4.5\" cy=\"12.4\" r=\"1.6\" stroke=\"var(--ctp-peach, #fe640b)\"/></svg><span>模板</span></button></nav>",
+      "css": ".ds-rail-nav { width: 200px; padding: 10px; background: var(--rail-bg, #e5e8ee); border: 1px solid var(--border, #cfd5e0); border-radius: var(--radius, 7px); display: flex; flex-direction: column; gap: 2px; font-family: var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); } .ds-rail-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 34px; padding: 5px 10px; border: 1px solid transparent; border-radius: var(--radius-sm, 5px); background: transparent; color: var(--ink-2, #343b4c); font-size: 13px; font-weight: 500; cursor: pointer; transition: background-color 0.14s ease, color 0.14s ease; } .ds-rail-item:hover { background: var(--surface-hover, #edf0f6); color: var(--ink, #1a1d24); } .ds-rail-item.ds-is-active { background: var(--surface, #ffffff); border-color: var(--border, #cfd5e0); color: var(--ink, #1a1d24); font-weight: 650; } .ds-rail-item:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; }"
+    },
+    {
+      "name": "Registered DAG Stage Plates",
+      "kind": "custom",
+      "refersTo": "stage-plate-now",
+      "description": "Signature 160x104 fixed-scale numbered workflow plates rendered over the 18px dot-grid studio canvas in completed and current states.",
+      "html": "<div class=\"ds-dag-canvas\"><button type=\"button\" class=\"ds-stage ds-stage-done\"><span class=\"ds-stage-head\"><span class=\"ds-stage-num\">01</span><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-text, #4c4f69)\" d=\"M3.2 2h6.6l3 3v9H3.2Z\"/><path stroke=\"var(--ctp-blue, #1e66f5)\" d=\"M9.8 2v3h3M5.4 8.2h5.2M5.4 10.8h3.4\"/><path stroke=\"var(--ctp-green, #40a02b)\" d=\"m9.6 11.4 1.1 1.1 2.2-2.2\"/></svg><b>确认合同</b><em>完成</em></span><span class=\"ds-stage-body\">人工锁定基线、双门槛与预算</span><span class=\"ds-stage-foot\"><small>人工确认</small><i>v1</i></span></button><button type=\"button\" class=\"ds-stage ds-stage-now ds-is-selected\" aria-pressed=\"true\"><span class=\"ds-stage-head\"><span class=\"ds-stage-num\">02</span><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke-width=\"1.35\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke=\"var(--ctp-peach, #fe640b)\" d=\"M8 2.2 9.3 6 13 7.3 9.3 8.6 8 12.4 6.7 8.6 3 7.3 6.7 6Z\"/><path stroke=\"var(--ctp-yellow, #df8e1d)\" d=\"M12.6 2.5v2.2m-1.1-1.1h2.2\"/></svg><b>优化思路</b><em>当前</em></span><span class=\"ds-stage-body\">Q 末维 · 相邻分组 v2</span><span class=\"ds-stage-foot\"><small>gpt-6.2-sol</small><i>v2</i></span></button></div>",
+      "css": ".ds-dag-canvas { display: inline-flex; gap: 18px; padding: 16px; background-color: var(--surface, #ffffff); background-image: radial-gradient(var(--border, #cfd5e0) 0.9px, transparent 0.9px); background-size: 18px 18px; border: 1px solid var(--border, #cfd5e0); border-radius: var(--radius, 7px); font-family: var(--font-sans, \"Segoe UI Variable Text\", \"Microsoft YaHei UI\", sans-serif); } .ds-stage { width: 160px; height: 104px; display: flex; flex-direction: column; justify-content: space-between; padding: 8px 9px 7px; border-radius: var(--radius, 7px); border: 1px solid var(--border, #cfd5e0); background: var(--surface, #ffffff); color: var(--ink, #1a1d24); text-align: left; cursor: pointer; transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease; } .ds-stage:hover { border-color: var(--brand, #1e66f5); transform: translateY(-1px); } .ds-stage:focus-visible { outline: 2px solid var(--brand, #1e66f5); outline-offset: 2px; } .ds-stage-done { background: var(--ok-bg, #e6f6e9); border-color: var(--ok-border, #9fd8a9); } .ds-stage-done .ds-stage-head em { color: var(--ok-fg, #1b6e28); background: var(--surface, #ffffff); } .ds-stage-now { background: var(--brand-soft, #e6effe); border: 2px solid var(--brand, #1e66f5); padding: 7px 8px 6px; } .ds-stage-now .ds-stage-head em { color: var(--brand-ink, #ffffff); background: var(--brand, #1e66f5); } .ds-stage.ds-is-selected { outline: 2px solid var(--brand, #1e66f5); outline-offset: 1px; } .ds-stage-head { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; } .ds-stage-num { font: 700 10.5px/1 var(--font-mono, \"Cascadia Code\", Consolas, monospace); color: var(--dim, #636c80); } .ds-stage-head b { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-stage-head em { margin-left: auto; font-style: normal; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; } .ds-stage-body { font-size: 11px; line-height: 1.35; color: var(--muted, #525b6e); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .ds-stage-foot { display: flex; align-items: center; gap: 5px; padding-top: 5px; border-top: 1px solid var(--border-subtle, #e2e6ee); font-family: var(--font-mono, \"Cascadia Code\", Consolas, monospace); } .ds-stage-foot small { font-size: 11px; color: var(--muted, #525b6e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-stage-foot i { margin-left: auto; font-style: normal; font-size: 10.5px; font-weight: 600; color: var(--dim, #636c80); }"
+    },
+    {
+      "name": "Contract Spec Terminal Box",
+      "kind": "custom",
+      "refersTo": "contract-terminal",
+      "description": "Always-dark monospace specification inset presenting frozen contract invariants and workload bounds in Mocha Teal.",
+      "html": "<div class=\"ds-contract-box\"><div class=\"ds-contract-head\"><strong>contract.json</strong><small>flex-packed16-v6e · v2</small></div><pre class=\"ds-contract-pre\">{\n  \"target\": \"kernel_p50_ms\",\n  \"minSpeedup\": 1.031,\n  \"minRooflinePct\": 40,\n  \"maxTrials\": 3\n}</pre></div>",
+      "css": ".ds-contract-box { padding: 15px 17px; background: var(--terminal-bg, #181c26); border: 1px solid var(--terminal-border, #2c3345); border-radius: var(--radius, 7px); color: var(--terminal-ink, #cdd6f4); font-family: var(--font-mono, \"Cascadia Code\", Consolas, monospace); font-variant-numeric: tabular-nums; } .ds-contract-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; } .ds-contract-head small { color: var(--ctp-subtext, #a6adc8); font-size: 11.5px; } .ds-contract-pre { margin: 12px 0 0; padding: 12px 2px 2px; border-top: 1px solid var(--terminal-border, #2c3345); color: var(--terminal-accent, #94e2d5); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Nordic Spec",
+    "overview": "Frame Our Work is a precision engineering specification workbench built for Windows desktop (WebView2) and local browsers, where frozen optimization contracts, workflow DAG topologies, and TPU/regression telemetry read like an unmistakable functional specification sheet. The visual architecture pairs cool, matte neutral surfaces in both Light and Dark themes with hairline borders, strict tabular-numeral alignment, and zero drop shadows so engineers comparing multi-round kernel benchmarks never fight visual noise.\n\nAll semantic color and iconography belong to the official Catppuccin palette, switching automatically between Catppuccin Latte in Light mode and Catppuccin Mocha in Dark mode via `data-theme=\"dark\"` persisted in `fow.theme`. The system deliberately refuses generic purple-on-white SaaS dashboards, floating drop-shadow ghost cards, stacked modal drawers for workflow inspection, and decorative icon fills. Instead, every operational state, bottleneck ratio, and 16×16 stroke icon carries unambiguous technical meaning across both daytime review and dark IDE sessions.",
+    "keyCharacteristics": [
+      "Dual-theme architectural neutral shell (`Light` default and `Dark` via `data-theme=\"dark\"`) with synchronized Catppuccin Latte / Mocha semantic tokens.",
+      "Strictly flat, single-elevation depth driven exclusively by tonal surface stepping and crisp `1px` borders — zero `box-shadow` anywhere.",
+      "Signature interactive dot-grid Workflow DAG Studio with fixed-scale numbered stage plates (`160px × 104px`), state-encoded Bezier connectors, and a non-blocking `364px` right-side Stage Inspector.",
+      "Bilingual engineering typography pairing Simplified Chinese interface copy with untranslated English technical identifiers and global `tabular-nums` alignment.",
+      "Custom 46-icon `16×16` stroke SVG icon library (`icons.js`) and a separate Folded Frame app mark (`icon.svg`): cobalt #2444C6, ivory #F8F7EF, and sky blue #A6C9FF."
+    ],
+    "rules": [
+      {
+        "name": "The Dual-Theme Semantic Inversion Rule",
+        "body": "Every brand highlight and all 46 vector icons bind exclusively to `--brand` and `--ctp-*` custom properties so toggling `data-theme=\"dark\"` shifts every surface, border, icon stroke, and chart trace simultaneously from Catppuccin Latte to Mocha. Inside solid primary CTAs, text and SVG strokes invert to `var(--brand-ink)` (`#ffffff` in Light, `#11111b` in Dark) to preserve high contrast.",
+        "section": "colors"
+      },
+      {
+        "name": "The Zero-Decoration Accent Rule",
+        "body": "Catppuccin hues appear only where they encode operational state, icon semantics, bottleneck split (Sapphire HBM vs. Mauve MXU), latency trajectories, or status pills. Structural chrome — rails, headers, table frames, and backgrounds — stays strictly matte neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Measurement Rule",
+        "body": "`font-variant-numeric: tabular-nums` is enforced globally on `:root` and inherited across all buttons, inputs, tables, KPI strips, and SVG charts so multi-round kernel latencies, speedups, Roofline percentages, and token counts align vertically without column jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Bilingual Identifier Rule",
+        "body": "Navigation, status pills, workflow guidance, and confirmation gates read in Simplified Chinese while kernel metrics (`Kernel P50`, `Roofline`), hardware bounds (`HBM`, `MXU`), git branches, model IDs, version tags (`v1`, `v2`), and stage indices (`01`–`09`) remain untranslated ASCII rendered in monospace when acting as identifiers.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flush Module Grid Rule",
+        "body": "Summary KPI strips and grouped task lists inhabit unified bordered frames partitioned by `1px` `--border-subtle` internal dividers rather than scattering floating gap-separated cards across the workspace.",
+        "section": "layout"
+      },
+      {
+        "name": "The Non-Blocking Inspector Rule",
+        "body": "Selecting a DAG stage or experiment trial opens a docked right-side inspector (`364px` for workflow stages, `clamp(280px, 27%, 352px)` for trials) so the engineer keeps the full graph topology or latency chart in sight. Native `<dialog>` modals are reserved strictly for contract-freeze confirmations, SkyPilot diagnostics, and JSON exports.",
+        "section": "layout"
+      },
+      {
+        "name": "The Hairline-Only Elevation Rule",
+        "body": "Surfaces carry zero drop shadows at rest, on hover, or in dialogs. Hierarchy is expressed strictly through tonal surface stepping and `1px` hairline borders, with `2px` `--brand` outlines reserved for active selection and keyboard focus.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do bind every surface, border, status pill, chart stroke, and `16×16` SVG icon to the `:root` and `[data-theme=\"dark\"]` CSS custom properties so Light (Nordic Spec + Catppuccin Latte) and Dark (Nordic Spec + Catppuccin Mocha) stay strictly synchronized.",
+      "Do preserve The Hairline-Only Elevation Rule by separating layers with stepped neutral surfaces (`--rail-bg` → `--bg` → `--surface-2` → `--surface`) and `1px` structural/hairline borders.",
+      "Do apply `font-variant-numeric: tabular-nums` and monospace tokens (`--font-mono`) on all hardware measurements, contract JSON, version pills, stage indices, and timestamps.",
+      "Do render workflow stage editing and trial inspection inside docked non-blocking side inspectors (`364px` / `clamp(280px, 27%, 352px)`), reserving `<dialog>` exclusively for contract-freeze confirmations, diagnostics, and exports.",
+      "Do keep Host end-to-end times, TPU kernel P50 times, simulated profiles, and verified hardware runs visually distinct through dedicated columns, units, and `.profile` / `.profile.sim` badges.",
+      "Do invert text and inline SVG icon strokes to `var(--brand-ink)` (`#ffffff` Light / `#11111b` Dark) inside solid `--brand` CTAs so both themes maintain high contrast."
+    ],
+    "donts": [
+      "Don't add `box-shadow` drop shadows to cards, buttons, stage plates, inspectors, or modals — this system uses hairline borders and tonal stepping only.",
+      "Don't scatter floating gap-separated KPI cards across a page header when the flush 4-column `.metrics` strip provides unified architectural density.",
+      "Don't open stacked modal dialogs to inspect or edit workflow stages, skills, or trial parameters while the DAG canvas or latency chart is visible.",
+      "Don't hardcode raw hex color values inside component styles, JS templates, or inline SVGs where a `--brand`, `--ctp-*`, or semantic status token applies.",
+      "Don't use Catppuccin pastel hues as decorative backgrounds on navigation rails, topbars, or neutral tables; reserve them strictly for operational state, data series, and iconography.",
+      "Don't substitute Unicode emoji or icon fonts for the `16×16` stroke SVG icon set in `icons.js`.",
+      "Don't add decorative eyebrow kickers above page titles or sign-in headlines."
+    ]
+  }
+}
