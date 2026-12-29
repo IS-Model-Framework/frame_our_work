@@ -9,14 +9,17 @@ import sqlite3
 import ssl
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fow.domain import canonical_json, utc_now
+from fow.domain import BotDefinition, canonical_json, utc_now
+from fow.memory_refresh import MemoryRefreshScheduler, SQLiteRefreshLedger
 from fow.sharing import validate
+from server.memory_refresh_hub import HubMemoryRefreshService, HubMemoryRefreshStore, next_refresh_at
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"
@@ -121,7 +124,7 @@ class Hub:
         "publisher": frozenset({"read", "execute", "edit", "publish", "accept", "download"}),
     }
 
-    def __init__(self, path, cfg, members):
+    def __init__(self, path, cfg, members, *, clock=None, scan_interval=None, memory_root=None):
         self.cfg = cfg
         self.corp = cfg.get("DINGTALK_CORP_ID", "")
         self.members = members
@@ -129,6 +132,13 @@ class Hub:
         self.bot_lock = threading.Lock()
         self.pending = {}
         self.sessions = {}
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.scan_interval = float(scan_interval if scan_interval is not None else cfg.get("FOW_MEMORY_REFRESH_SCAN_SECONDS", 30))
+        if self.scan_interval <= 0:
+            raise ValueError("scan_interval must be positive")
+        self._refresh_stop = threading.Event()
+        self._refresh_thread = None
+        self._closed = False
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""PRAGMA journal_mode=WAL;
@@ -153,6 +163,12 @@ class Hub:
          editors TEXT NOT NULL DEFAULT '[]', content TEXT, created_at TEXT,
          PRIMARY KEY(corp,team,bot_id,version));
         """)
+        db_path = Path(path) if str(path) != ":memory:" else ROOT / "data"
+        self.memory_refresh_store = HubMemoryRefreshStore(
+            self.db,
+            memory_root or cfg.get("FOW_MEMORY_ROOT") or db_path.parent / "memory",
+        )
+        self.memory_refresh_ledger = SQLiteRefreshLedger(self.db)
 
     def ready(self):
         uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
@@ -457,6 +473,7 @@ class Hub:
                 can_edit=editable,
                 editable=editable,
             )
+            bot.update(self._refresh_projection(principal, bot))
             result.append(bot)
         return {"bots": result}
 
@@ -581,6 +598,213 @@ class Hub:
         for bot in rows:
             bot.update(status="idle", active_run_count=0, invocation_count=0, active_runs=[])
         return {"generated_at": utc_now(), "bots": rows}
+
+    def _latest_bot_row(self, principal, bot_id):
+        row = self.db.execute(
+            "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+            (self.corp, principal["team"], bot_id),
+        ).fetchone()
+        if not row:
+            raise Problem(404, "bot not found")
+        return row
+
+    def _refresh_projection(self, principal, bot):
+        try:
+            definition = BotDefinition.from_server_dict(bot)
+        except (TypeError, ValueError):
+            return {
+                "memory_refresh_enabled_runtime": False,
+                "memory_refresh_status": "unavailable",
+                "last_refreshed_at": None,
+                "next_refresh_at": None,
+                "last_refresh_error": "invalid bot refresh configuration",
+                "last_refresh_entry_count": 0,
+            }
+        runtime_enabled = bool(definition.memory_refresh_enabled and definition.memory_ref)
+        receipt = self.memory_refresh_store.latest_receipt(
+            corp=self.corp, team=principal["team"], bot_id=definition.bot_id
+        )
+        if not runtime_enabled:
+            status = "disabled" if not definition.memory_refresh_enabled else "unavailable"
+        elif receipt and receipt["status"] in {"running", "failed", "unavailable", "succeeded"}:
+            status = receipt["status"]
+        else:
+            status = "scheduled"
+        next_at = next_refresh_at(definition, self.clock()) if runtime_enabled else None
+        return {
+            "memory_refresh_enabled_runtime": runtime_enabled,
+            "memory_refresh_status": status,
+            "last_refreshed_at": receipt.get("last_refreshed_at") if receipt else None,
+            "next_refresh_at": next_at.isoformat() if next_at else None,
+            "last_refresh_error": receipt.get("last_refresh_error") if receipt else None,
+            "last_refresh_entry_count": receipt.get("last_refresh_entry_count", 0) if receipt else 0,
+        }
+
+    def record_memory_material(self, token, team_id, body):
+        principal = self.principal(token)
+        if team_id != principal["team"]:
+            raise Problem(404, "team not found")
+        if not self.can(principal, "edit"):
+            raise Problem(403, "current account cannot record memory material")
+        if not isinstance(body, dict):
+            raise ValueError
+        try:
+            return self.memory_refresh_store.add_material(
+                corp=self.corp, team=principal["team"],
+                material_id=str(body["materialId"]), version=int(body["version"]),
+                memory_ref=str(body["memoryRef"]), content=body["content"],
+                source_member=principal["member"], retired=bool(body.get("retired", False)),
+            )
+        except KeyError as exc:
+            raise ValueError(str(exc)) from None
+
+    def authorize_memory_material(self, token, bot_id, body):
+        principal = self.principal(token)
+        if not self.can(principal, "accept"):
+            raise Problem(403, "current account cannot authorize memory material")
+        if not isinstance(body, dict):
+            raise ValueError
+        row = self._latest_bot_row(principal, bot_id)
+        bot = json.loads(row["content"])
+        memory_ref = bot.get("memoryRef", bot.get("memory_ref"))
+        if not memory_ref:
+            raise Problem(409, "bot memory_ref is not configured")
+        try:
+            material_id = str(body["materialId"])
+            material_version = int(body["version"])
+            approval_id = "approval_" + secrets.token_urlsafe(18)
+            return self.memory_refresh_store.authorize(
+                corp=self.corp, team=principal["team"], bot_id=bot_id,
+                memory_ref=memory_ref, material_id=material_id,
+                material_version=material_version, approval_id=approval_id,
+                approved_by=principal["member"], expires_at=body.get("expiresAt"),
+            )
+        except KeyError:
+            raise Problem(404, "memory material not found or retired") from None
+
+    def refresh_bot(self, token, bot_id, *, manual=False):
+        principal = self.principal(token)
+        if not self.can(principal, "execute"):
+            raise Problem(403, "current account cannot trigger memory refresh")
+        row = self._latest_bot_row(principal, bot_id)
+        bot = json.loads(row["content"])
+        return self._run_bot_refresh(principal["team"], bot, manual=manual)
+
+    def _run_bot_refresh(self, team, bot_data, *, manual=False):
+        definition = BotDefinition.from_server_dict(bot_data)
+        scope = f"{self.corp}:{team}"
+        service = HubMemoryRefreshService(
+            self.memory_refresh_store, corp=self.corp, team=team, clock=self.clock
+        )
+        scheduler = MemoryRefreshScheduler(
+            service, self.memory_refresh_ledger, clock=self.clock, scope=scope
+        )
+        now = self.clock()
+        if manual and hasattr(scheduler, "run_manual"):
+            result = scheduler.run_manual(definition, now=now)
+        elif manual:
+            due = next_refresh_at(definition, now)
+            if due is None:
+                result = scheduler.run_once(definition, now=now)
+            else:
+                result = scheduler.run_once(definition, now=due)
+        else:
+            result = scheduler.run_once(definition, now=now)
+        local_date = result.local_date or now.date().isoformat()
+        refresh_key = f"{scope}:{definition.bot_id}:{local_date}"
+        execution = result.execution
+        details = dict(execution.details) if execution else {}
+        if result.status == "refreshed":
+            status, error = "succeeded", None
+        elif result.status in {"disabled", "not_due", "skipped_duplicate"}:
+            status, error = "scheduled", None
+        elif result.status == "unavailable":
+            status, error = "unavailable", result.reason
+        else:
+            status, error = "failed", result.reason or details.get("error") or "refresh failed"
+        when = now.isoformat() if status == "succeeded" else None
+        previous = self.memory_refresh_store.receipt(refresh_key)
+        if result.status == "skipped_duplicate" and previous and previous["status"] == "succeeded":
+            return {
+                "status": "succeeded",
+                "botId": definition.bot_id,
+                "version": definition.version,
+                "refreshKey": refresh_key,
+                "last_refreshed_at": previous.get("last_refreshed_at"),
+                "next_refresh_at": previous.get("next_refresh_at"),
+                "last_refresh_error": None,
+                "last_refresh_entry_count": previous.get("last_refresh_entry_count", 0),
+            }
+        self.memory_refresh_store.record_receipt(
+            refresh_key=refresh_key, corp=self.corp, team=team, bot_id=definition.bot_id,
+            status=status, scheduled_for=result.scheduled_for,
+            last_refreshed_at=when, next_refresh_at=(next_refresh_at(definition, now) or now).isoformat(),
+            error=error, entry_count=details.get("count", 0), details=details,
+        )
+        return {
+            "status": status,
+            "botId": definition.bot_id,
+            "version": definition.version,
+            "refreshKey": refresh_key,
+            "last_refreshed_at": when,
+            "next_refresh_at": (next_refresh_at(definition, now) or now).isoformat(),
+            "last_refresh_error": error,
+            "last_refresh_entry_count": details.get("count", 0),
+        }
+
+    def refresh_tick(self):
+        rows = self.db.execute(
+            "SELECT b.* FROM bots b JOIN (SELECT corp,team,bot_id,MAX(version) version FROM bots GROUP BY corp,team,bot_id) latest ON latest.corp=b.corp AND latest.team=b.team AND latest.bot_id=b.bot_id AND latest.version=b.version WHERE b.corp=?",
+            (self.corp,),
+        ).fetchall()
+        for row in rows:
+            try:
+                self._run_bot_refresh(row["team"], json.loads(row["content"]))
+            except Exception as exc:
+                bot = json.loads(row["content"])
+                now = self.clock()
+                self.memory_refresh_store.record_receipt(
+                    refresh_key=f"{self.corp}:{row['team']}:{row['bot_id']}:{now.date().isoformat()}",
+                    corp=self.corp, team=row["team"], bot_id=row["bot_id"], status="failed",
+                    error=str(exc), entry_count=0, next_refresh_at=now.isoformat(),
+                )
+
+    def _refresh_loop(self):
+        while not self._refresh_stop.is_set():
+            try:
+                self.refresh_tick()
+            except Exception:
+                pass
+            self._refresh_stop.wait(self.scan_interval)
+
+    def start_background(self):
+        if self._closed:
+            raise RuntimeError("Hub is closed")
+        if self._refresh_thread and self._refresh_thread.is_alive():
+            return
+        self._refresh_stop.clear()
+        self._refresh_thread = threading.Thread(
+            target=self._refresh_loop, name="fow-memory-refresh", daemon=True
+        )
+        self._refresh_thread.start()
+
+    def stop_background(self):
+        thread = self._refresh_thread
+        if not thread:
+            return
+        self._refresh_stop.set()
+        if thread is not threading.current_thread():
+            thread.join(timeout=max(5.0, self.scan_interval + 1.0))
+        if not thread.is_alive():
+            self._refresh_thread = None
+
+    def close(self):
+        self.stop_background()
+        if self._refresh_thread and self._refresh_thread.is_alive():
+            return
+        if not self._closed:
+            self.db.close()
+            self._closed = True
 
     def put_asset(self, token, team_id, row, action=None):
         p = self.principal(token)
@@ -804,6 +1028,12 @@ def make_handler(hub):
                 return hub.bot_activity(token)
             if path.startswith("/api/v2/bots/") and not get:
                 parts = path.split("/")
+                if len(parts) == 7 and parts[5] == "memory" and parts[6] == "refresh":
+                    return hub.refresh_bot(token, parts[4], manual=True)
+                if len(parts) == 7 and parts[5] == "memory" and parts[6] == "authorizations":
+                    return hub.authorize_memory_material(token, parts[4], body)
+            if path.startswith("/api/v2/bots/") and not get:
+                parts = path.split("/")
                 if len(parts) == 6 and parts[5] == "versions":
                     return hub.put_bot(token, parts[4], body)
                 if len(parts) == 5:
@@ -819,6 +1049,8 @@ def make_handler(hub):
                 return {"bot": rows[0]}
             if path.startswith("/api/v2/teams/"):
                 parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "memory-materials" and not get:
+                    return hub.record_memory_material(token, parts[4], body)
                 if len(parts) >= 6 and parts[5] == "assets":
                     team_id = parts[4]
                     if len(parts) == 6 and get:
@@ -928,14 +1160,21 @@ def main():
         cfg,
         json.loads(members.read_text(encoding="utf-8-sig")) if members.exists() else {},
     )
-    with TeamServer(
-        (cfg["FOW_SERVER_HOST"], int(cfg["FOW_SERVER_PORT"])), make_handler(hub)
-    ) as server:
-        server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        server.context.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
-        (ROOT / "data" / "server.pid").write_text(str(os.getpid()))
-        print("FOW team API ready (TLS, authentication required)", flush=True)
-        server.serve_forever()
+    try:
+        with TeamServer(
+            (cfg["FOW_SERVER_HOST"], int(cfg["FOW_SERVER_PORT"])), make_handler(hub)
+        ) as server:
+            try:
+                server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                server.context.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
+                (ROOT / "data" / "server.pid").write_text(str(os.getpid()))
+                hub.start_background()
+                print("FOW team API ready (TLS, authentication required)", flush=True)
+                server.serve_forever()
+            finally:
+                hub.stop_background()
+    finally:
+        hub.close()
 
 
 if __name__ == "__main__":
