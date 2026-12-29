@@ -1111,3 +1111,117 @@ def test_uncooperative_callback_cannot_mark_succeeded_after_stop(tmp_path):
     finally:
         release.set()
         runtime.stop(timeout=5.0)
+
+
+@pytest.mark.parametrize(
+    "hook_sql",
+    [
+        "INSERT INTO bot_memory_snapshot_history",
+        "INSERT INTO bot_memory_snapshots",
+    ],
+    ids=["first-insert-history", "second-insert-snapshots"],
+)
+def test_trace_callback_inside_snapshot_transaction_rolls_back_atomically_on_shutdown(
+    tmp_path, hook_sql
+):
+    """Shutdown during first or second INSERT must atomically roll back both tables."""
+    from contextlib import contextmanager
+
+    db_path = tmp_path / f"tx_cancel_{hook_sql.split()[-1]}.db"
+    due = datetime(2026, 12, 29, 16, 5, tzinfo=timezone.utc)  # 2026-12-30 00:05+08:00
+    entered, release = threading.Event(), threading.Event()
+
+    store = FowStore(db_path)
+    try:
+        _seed_approved_experience_for_bot(store, bot_id="tx-bot", actor="local-user")
+        api = FowApi(store, actor="local-user")
+        st, _ = api.dispatch(
+            "POST",
+            "/api/v2/bots",
+            {
+                "bot_id": "tx-bot",
+                "name": "TX Bot",
+                "memory_ref": "memory://default/tx-bot",
+                "memory_refresh_time": "00:05",
+                "memory_refresh_timezone": "Asia/Shanghai",
+            },
+        )
+        assert st == 201
+        api.executor.close()
+
+        rt = create_local_memory_refresh_runtime(
+            db_path, scope="default", clock=lambda: due, interval_seconds=0.02
+        )
+        assert isinstance(rt.service, LocalApprovedMemoryRefreshService)
+        orig_connect = rt.service._access.connect
+
+        @contextmanager
+        def hooked_connect(*args, **kwargs):
+            with orig_connect(*args, **kwargs) as conn:
+                if kwargs.get("write"):
+                    def trace(sql):
+                        if hook_sql in sql:
+                            entered.set()
+                            release.wait(12)
+
+                    conn.set_trace_callback(trace)
+                yield conn
+
+        rt.service._access.connect = hooked_connect  # type: ignore[method-assign]
+
+        server = serve(store, port=0, memory_refresh_runtime=rt)
+        http_thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        http_thread.start()
+        try:
+            assert entered.wait(4)
+            worker = rt._thread
+            assert worker is not None and worker.is_alive()
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                shutdown = pool.submit(server.shutdown)
+                try:
+                    # Must not deadlock with trace holding INSERT; _stop_event sets immediately
+                    assert rt._stop_event.wait(3)
+                    assert not shutdown.done() and worker.is_alive()
+                finally:
+                    release.set()
+                shutdown.result(timeout=4)
+
+            http_thread.join(4)
+            assert not worker.is_alive()
+            assert rt._thread is None
+            assert rt.is_runtime_active is False
+
+            with sqlite3.connect(db_path) as check_conn:
+                hist_count = check_conn.execute(
+                    "SELECT COUNT(*) FROM bot_memory_snapshot_history"
+                ).fetchone()[0]
+                snap_count = check_conn.execute(
+                    "SELECT COUNT(*) FROM bot_memory_snapshots"
+                ).fetchone()[0]
+            assert hist_count == 0
+            assert snap_count == 0
+
+            state = rt.ledger.get_state("default", "tx-bot")
+            assert state is not None
+            assert state["last_refresh_status"] == "failed"
+            assert state["last_refreshed_at"] is None
+            assert "cancelled" in (state["last_refresh_error"] or "").lower()
+            assert rt.ledger.has_succeeded("default:tx-bot:2026-12-30") is False
+        finally:
+            release.set()
+            server.server_close()
+            server.executor.close()
+    finally:
+        store.close()
+
+    # Next startup on same day cleanly retries and commits 1 snapshot row
+    restarted = create_local_memory_refresh_runtime(db_path, scope="default", clock=lambda: due)
+    restarted.set_runtime_active(True)
+    results = restarted.tick_once(now=due)
+    assert [r.status for r in results] == ["refreshed"]
+    assert isinstance(restarted.service, LocalApprovedMemoryRefreshService)
+    snap = restarted.service.get_snapshot("tx-bot", "memory://default/tx-bot")
+    assert snap is not None and snap["entry_count"] == 1
+    assert restarted.ledger.has_succeeded("default:tx-bot:2026-12-30") is True
+    assert restarted.tick_once(now=due)[0].status == "skipped_duplicate"

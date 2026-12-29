@@ -42,6 +42,7 @@ __all__ = [
     "LocalApprovedMemoryRefreshService",
     "LocalMemoryRefreshRuntime",
     "MEMORY_REFRESH_STATUSES",
+    "MemoryRefreshCancelledError",
     "MemoryRefreshExecution",
     "MemoryRefreshReceipt",
     "MemoryRefreshRequest",
@@ -54,6 +55,10 @@ __all__ = [
     "is_local_refresh_bot",
     "normalize_memory_ref_key",
 ]
+
+
+class MemoryRefreshCancelledError(RuntimeError):
+    """Raised inside a write transaction when shutdown cancellation aborts commit."""
 
 DEFAULT_LEASE_SECONDS = 300
 DEFAULT_TICK_INTERVAL_SECONDS = 30.0
@@ -290,6 +295,7 @@ class MemoryRefreshRequest:
     actor: str | None = None
     requested_at: datetime | None = None
     cancel_event: threading.Event | None = None
+    commit_lock: threading.Lock | None = None
 
     def is_cancelled(self) -> bool:
         return bool(self.cancel_event is not None and self.cancel_event.is_set())
@@ -305,6 +311,7 @@ class MemoryRefreshExecution:
     entry_count: int | None = None
     refreshed_at: str | None = None
     error: str | None = None
+    committed_before_cancel: bool = False
 
     @classmethod
     def from_value(
@@ -569,7 +576,7 @@ class _SQLiteAccess:
         return self._db_path is not None
 
     @contextmanager
-    def connect(self, *, write: bool = False):
+    def connect(self, *, write: bool = False, auto_commit: bool = True):
         if self._db_path is not None:
             conn = sqlite3.connect(
                 str(self._db_path),
@@ -586,7 +593,10 @@ class _SQLiteAccess:
                 try:
                     yield conn
                     if write and conn.in_transaction:
-                        conn.execute("COMMIT")
+                        if auto_commit:
+                            conn.execute("COMMIT")
+                        else:
+                            conn.execute("ROLLBACK")
                 except Exception:
                     if write and conn.in_transaction:
                         conn.execute("ROLLBACK")
@@ -605,7 +615,10 @@ class _SQLiteAccess:
                         conn.execute("BEGIN IMMEDIATE")
                     yield conn
                     if owns_tx and conn.in_transaction:
-                        conn.commit()
+                        if auto_commit:
+                            conn.commit()
+                        else:
+                            conn.rollback()
                 except Exception:
                     if owns_tx and conn.in_transaction:
                         conn.rollback()
@@ -985,6 +998,7 @@ class MemoryRefreshScheduler:
         clock: Callable[[], datetime] | None = None,
         scope: str = "global",
         cancel_event: threading.Event | None = None,
+        commit_lock: threading.Lock | None = None,
     ) -> None:
         if not isinstance(scope, str) or not scope.strip():
             raise ValueError("scope must be a non-empty team or global identifier")
@@ -993,6 +1007,7 @@ class MemoryRefreshScheduler:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.scope = scope
         self.cancel_event = cancel_event
+        self.commit_lock = commit_lock
 
     def _claim(
         self,
@@ -1100,7 +1115,7 @@ class MemoryRefreshScheduler:
             )
         try:
             execution = MemoryRefreshExecution.from_value(self.refresh_service(request))
-            if request.is_cancelled():
+            if request.is_cancelled() and not execution.committed_before_cancel:
                 return self._finish_cancelled(
                     request,
                     current=current,
@@ -1180,6 +1195,14 @@ class MemoryRefreshScheduler:
                 execution,
                 refresh_key=key,
                 receipt=receipt,
+            )
+        except MemoryRefreshCancelledError as exc:
+            return self._finish_cancelled(
+                request,
+                current=current,
+                scheduled_for_iso=scheduled_for_iso,
+                runtime_active=runtime_active,
+                err=str(exc) or "memory refresh cancelled during shutdown",
             )
         except Exception as exc:
             if request.is_cancelled():
@@ -1264,6 +1287,7 @@ class MemoryRefreshScheduler:
             actor=None,
             requested_at=current,
             cancel_event=eff_cancel,
+            commit_lock=self.commit_lock,
         )
         return self._execute_claimed(
             request,
@@ -1332,6 +1356,7 @@ class MemoryRefreshScheduler:
             actor=actor,
             requested_at=current,
             cancel_event=eff_cancel,
+            commit_lock=self.commit_lock,
         )
         return self._execute_claimed(
             request,
@@ -1922,14 +1947,15 @@ class LocalApprovedMemoryRefreshService:
             "refreshed_at": refreshed_at,
         }
 
-        with self._access.connect(write=True) as conn:
+        if request.is_cancelled():
+            raise MemoryRefreshCancelledError(
+                "memory refresh cancelled before snapshot transaction"
+            )
+
+        with self._access.connect(write=True, auto_commit=False) as conn:
             if request.is_cancelled():
-                return MemoryRefreshExecution(
-                    refreshed=False,
-                    approved_only=True,
-                    entry_count=None,
-                    error="memory refresh cancelled before snapshot write",
-                    details={"reason": "cancelled_on_shutdown"},
+                raise MemoryRefreshCancelledError(
+                    "memory refresh cancelled before snapshot write"
                 )
             # Double-check idempotency inside the write transaction.
             existing = conn.execute(
@@ -1950,8 +1976,16 @@ class LocalApprovedMemoryRefreshService:
                         "entry_count": int(existing["entry_count"]),
                     },
                 )
+            if request.is_cancelled():
+                raise MemoryRefreshCancelledError(
+                    "memory refresh cancelled before snapshot insert"
+                )
             if self._snapshot_writer is not None:
                 self._snapshot_writer(conn, record)
+                if request.is_cancelled():
+                    raise MemoryRefreshCancelledError(
+                        "memory refresh cancelled after snapshot writer"
+                    )
             else:
                 conn.execute(
                     """
@@ -1972,6 +2006,10 @@ class LocalApprovedMemoryRefreshService:
                         record["refreshed_at"],
                     ),
                 )
+                if request.is_cancelled():
+                    raise MemoryRefreshCancelledError(
+                        "memory refresh cancelled after history insert"
+                    )
                 conn.execute(
                     """
                     INSERT INTO bot_memory_snapshots(
@@ -1997,6 +2035,28 @@ class LocalApprovedMemoryRefreshService:
                         record["refreshed_at"],
                     ),
                 )
+                if request.is_cancelled():
+                    raise MemoryRefreshCancelledError(
+                        "memory refresh cancelled after snapshot upsert"
+                    )
+
+            # Atomic final cancel-check + COMMIT critical section.
+            # Lock is NEVER held during INSERTs so trace/blocking writes cannot
+            # deadlock with request_stop().
+            commit_lock = request.commit_lock
+            if commit_lock is not None:
+                with commit_lock:
+                    if request.is_cancelled():
+                        raise MemoryRefreshCancelledError(
+                            "memory refresh cancelled before commit"
+                        )
+                    self._commit_tx(conn)
+            else:
+                if request.is_cancelled():
+                    raise MemoryRefreshCancelledError(
+                        "memory refresh cancelled before commit"
+                    )
+                self._commit_tx(conn)
 
         return MemoryRefreshExecution(
             refreshed=True,
@@ -2009,7 +2069,15 @@ class LocalApprovedMemoryRefreshService:
                 "content_digest": content_digest,
                 "entry_count": len(entries),
             },
+            committed_before_cancel=True,
         )
+
+    @staticmethod
+    def _commit_tx(conn: sqlite3.Connection) -> None:
+        if conn.isolation_level is None:
+            conn.execute("COMMIT")
+        else:
+            conn.commit()
 
 
 class LocalMemoryRefreshRuntime:
@@ -2038,10 +2106,13 @@ class LocalMemoryRefreshRuntime:
         self._active = False
         self._stopping = False
         self._lifecycle_lock = threading.Lock()
+        self._commit_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         if self.scheduler.cancel_event is None:
             self.scheduler.cancel_event = self._stop_event
+        if self.scheduler.commit_lock is None:
+            self.scheduler.commit_lock = self._commit_lock
 
     @property
     def is_thread_alive(self) -> bool:
@@ -2072,8 +2143,9 @@ class LocalMemoryRefreshRuntime:
 
     def request_stop(self) -> None:
         """Signal shutdown and arm the in-flight cancellation barrier without blocking."""
-        with self._lifecycle_lock:
+        with self._commit_lock:
             self._stop_event.set()
+        with self._lifecycle_lock:
             if self._thread is not None and self._thread.is_alive():
                 self._stopping = True
             else:
@@ -2218,8 +2290,9 @@ class LocalMemoryRefreshRuntime:
         is still ``True``. Returns ``True`` once no worker thread remains alive,
         or ``False`` if *timeout* elapsed before the worker exited.
         """
-        with self._lifecycle_lock:
+        with self._commit_lock:
             self._stop_event.set()
+        with self._lifecycle_lock:
             thread = self._thread
             if thread is None or not thread.is_alive():
                 self._thread = None
