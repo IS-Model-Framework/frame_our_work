@@ -12,6 +12,8 @@ DIST = ROOT / "packaging" / "dist" / "windows" / VERSION
 
 
 def main() -> int:
+    icon_builder = Path(__file__).with_name("make_icon.py")
+    subprocess.run([sys.executable, str(icon_builder)], cwd=ROOT, check=True)
     source_assets = (ROOT / "fow" / "web", ROOT / "fow" / "packed", ROOT / "assets" / "fow.ico")
     missing = [path for path in source_assets if not path.exists()]
     if missing:

@@ -1,78 +1,100 @@
-"""Generate the Folded Frame mark for the browser and Windows app."""
+"""Generate browser and Windows icons from the canonical SVG asset.
+
+Uses the installed Edge or Chrome headless renderer to preserve SVG fidelity.
+"""
 
 from __future__ import annotations
 
+from io import BytesIO
+import os
 from pathlib import Path
+import subprocess
+import tempfile
+import time
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
-GRID = 64
-RADIUS = 15
-COBALT = "#2444C6"
-IVORY = "#F8F7EF"
-SKY = "#A6C9FF"
-
-# The opening at the upper right leaves a separate registration square.
-# The uprights fold into the W rather than enclosing a separate letter.
-FRAME = (
-    (40, 12),
-    (12, 12),
-    (12, 34),
-    (20, 52),
-    (26, 52),
-    (32, 44),
-    (38, 52),
-    (44, 52),
-    (52, 34),
-    (52, 26),
-    (44, 26),
-    (44, 33),
-    (40, 42),
-    (32, 32),
-    (24, 42),
-    (20, 33),
-    (20, 20),
-    (40, 20),
-)
-SQUARE = (44, 12, 52, 20)
+SOURCE = ROOT / "assets" / "icon.svg"
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def svg() -> str:
-    points = " ".join(f"{x},{y}" for x, y in FRAME)
-    x0, y0, x1, y1 = SQUARE
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {GRID} {GRID}" role="img" aria-labelledby="title desc">
-  <title id="title">Frame Our Work</title>
-  <desc id="desc">An ivory frame folds into a W beneath a sky-blue corner square on cobalt.</desc>
-  <rect width="{GRID}" height="{GRID}" rx="{RADIUS}" fill="{COBALT}"/>
-  <polygon points="{points}" fill="{IVORY}"/>
-  <rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" fill="{SKY}"/>
-</svg>
-'''
+def browser() -> Path:
+    configured = os.environ.get("FOW_ICON_BROWSER")
+    candidates = (
+        Path(configured) if configured else None,
+        Path(os.environ.get("ProgramFiles(x86)", ""))
+        / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles", "")) / "Google/Chrome/Application/chrome.exe",
+    )
+    for candidate in candidates:
+        if candidate and candidate.exists():
+            return candidate
+    raise FileNotFoundError(
+        "A Chromium browser is required to rasterize assets/icon.svg; "
+        "set FOW_ICON_BROWSER to its executable path."
+    )
 
 
 def render(size: int) -> Image.Image:
-    scale = 16
-    dim = GRID * scale
-    canvas = Image.new("RGBA", (dim, dim))
-    draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((0, 0, dim - 1, dim - 1), radius=RADIUS * scale, fill=COBALT)
-    draw.polygon([(x * scale, y * scale) for x, y in FRAME], fill=IVORY)
-    x0, y0, x1, y1 = SQUARE
-    draw.rectangle((x0 * scale, y0 * scale, x1 * scale - 1, y1 * scale - 1), fill=SKY)
-    return canvas.resize((size, size), Image.Resampling.LANCZOS)
+    with tempfile.TemporaryDirectory(prefix="fow-icon-", ignore_cleanup_errors=True) as temp_dir:
+        temp = Path(temp_dir)
+        png = temp / "icon.png"
+        page = temp / "icon.html"
+        page.write_text(
+            "<!doctype html><style>html,body{margin:0;width:256px;height:256px;"
+            "background:transparent;"
+            "overflow:hidden}img{display:block;width:256px;height:256px}"
+            f"</style><img src=\"{SOURCE.as_uri()}\">",
+            encoding="utf-8",
+        )
+        process = subprocess.Popen(
+            [
+                str(browser()),
+                "--headless=new",
+                "--disable-gpu",
+                "--disable-extensions",
+                "--hide-scrollbars",
+                "--no-first-run",
+                "--default-background-color=00000000",
+                f"--user-data-dir={temp / 'profile'}",
+                "--window-size=256,256",
+                f"--screenshot={png}",
+                page.as_uri(),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 30
+        while not png.exists():
+            if process.poll() is not None:
+                raise RuntimeError("The browser failed to rasterize assets/icon.svg")
+            if time.monotonic() >= deadline:
+                process.kill()
+                raise TimeoutError("Timed out rasterizing assets/icon.svg")
+            time.sleep(0.1)
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return Image.open(png).convert("RGBA").resize(
+            (size, size), Image.Resampling.LANCZOS
+        )
 
 
 def main() -> None:
     targets = (ROOT / "assets", ROOT / "fow" / "web")
-    source = svg().encode("utf-8")
-    master, *frames = [render(size) for size in reversed(SIZES)]
-    ico = targets[0] / "fow.ico"
-    master.save(ico, sizes=[(size, size) for size in SIZES], append_images=frames)
-    (targets[1] / "fow.ico").write_bytes(ico.read_bytes())
+    source = SOURCE.read_bytes()
     for target in targets:
         (target / "icon.svg").write_bytes(source)
+
+    master = render(max(SIZES))
+    ico = targets[0] / "fow.ico"
+    master.save(ico, format="ICO", sizes=[(size, size) for size in SIZES])
+    (targets[1] / "fow.ico").write_bytes(ico.read_bytes())
 
 
 if __name__ == "__main__":
