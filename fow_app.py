@@ -29,8 +29,15 @@ def bundled_icon() -> Path:
     return next((candidate for candidate in candidates if candidate.exists()), candidates[-1])
 
 
+def set_windows_app_user_model_id() -> None:
+    if os.name == "nt":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "FrameOurWork.Workbench"
+        )
+
+
 def set_windows_window_icon(window, icon_path: Path) -> None:
-    """Set both Win32 small and large icons after pywebview creates the HWND."""
+    """Set the Win32 class and window icons after pywebview creates the HWND."""
     if os.name != "nt" or not icon_path.exists():
         return
     native = getattr(window, "native", None)
@@ -47,8 +54,12 @@ def set_windows_window_icon(window, icon_path: Path) -> None:
         ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p
     ]
     user32.SendMessageW.restype = ctypes.c_void_p
+    user32.SetClassLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    user32.SetClassLongPtrW.restype = ctypes.c_void_p
     icon = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x10 | 0x40)
     if icon:
+        for class_icon in (-14, -34):
+            user32.SetClassLongPtrW(hwnd, class_icon, icon)
         for icon_size in (0, 1):
             user32.SendMessageW(hwnd, 0x0080, icon_size, icon)
 
@@ -88,6 +99,7 @@ def main():
     args = parser.parse_args()
     desktop = not (args.browser or args.no_browser)
     if desktop:
+        set_windows_app_user_model_id()
         try:
             import webview
         except ImportError:
@@ -116,12 +128,6 @@ def main():
     try:
         if desktop:
             # WebView2 opens a native Save As dialog for JSON exports.
-            if os.name == "nt":
-                import ctypes
-
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                    "FrameOurWork.Workbench"
-                )
             webview.settings["ALLOW_DOWNLOADS"] = True
             webview.create_window(
                 "Frame Our Work 0.12",
