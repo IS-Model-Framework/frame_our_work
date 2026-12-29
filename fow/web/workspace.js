@@ -1714,6 +1714,15 @@ function insertNode(w) {
   };
 }
 
+function authSettingsView() {
+  const config = ui.authConfig || {
+    login_mode: "dingtalk",
+    server_url: "https://fow.frame.infiscale.cn",
+    ca_file: "",
+  };
+  return `<section class="source-panel auth-settings"><div><h2>\u56e2\u961f\u767b\u5f55</h2><p class="sub">\u9489\u9489\u767b\u5f55\u662f\u9ed8\u8ba4\u6a21\u5f0f\uff1b\u672c\u5730\u6a21\u5f0f\u4ec5\u7528\u4e8e\u79bb\u7ebf\u5b9e\u9a8c\u3002</p></div><div class="pair"><label><input type="radio" name="auth-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}>\u9489\u9489\u767b\u5f55\uff08\u9ed8\u8ba4\uff09</label><label><input type="radio" name="auth-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}>\u672c\u5730\u6a21\u5f0f</label></div><label>\u56e2\u961f\u670d\u52a1\u5668\u5730\u5740<input id="auth-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA \u8bc1\u4e66\u8def\u5f84\uff08\u53ef\u9009\uff09<input id="auth-ca-file" value="${esc(config.ca_file || "")}"></label><div class="actions"><button type="button" class="primary" data-action="save-auth-config">\u4fdd\u5b58\u5e76\u91cd\u68c0</button><button type="button" class="plain" data-action="retry-team">\u91cd\u8bd5\u8fde\u63a5</button></div></section>`;
+}
+
 function modelView() {
   const ready = ui.providers.filter((p) => p.models.length),
     inactive = ui.providers.filter((p) => !p.models.length),
@@ -1732,7 +1741,8 @@ function modelView() {
         <button type="button" class="primary" data-action="add-provider">${icon("plus")}添加自定义来源</button>
       </div>
     </div>
-    ${
+     ${authSettingsView()}
+     ${
       source
         ? `<div class="source-panel">
             <nav>

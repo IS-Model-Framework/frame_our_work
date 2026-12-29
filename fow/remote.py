@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import ssl
 import threading
 import time
@@ -13,19 +12,20 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .client_config import DEFAULT_SERVER_URL, FowClientConfig, load_client_config
 from .domain import digest_json, utc_now
 from .sharing import asset_record, work_record
 from .store import FowStore, StoreError
 
+__all__ = ["DEFAULT_SERVER_URL", "FowClientConfig", "RemoteServerError", "RemoteSyncClient"]
+
 
 def default_server_url():
-    value = os.environ.get("FOW_SERVER_URL", "").strip()
-    return value or None
+    return load_client_config().server_url
 
 
 def default_server_ca_file():
-    value = os.environ.get("FOW_SERVER_CA_FILE", "").strip()
-    return value or None
+    return load_client_config().ca_file
 
 
 class RemoteServerError(RuntimeError):
@@ -486,11 +486,22 @@ class DesktopTeam:
                             authenticated=True,
                             legacyCount=self.legacy_count(),
                         )
-                    health = self.client.request("/health")
+                    try:
+                        health = self.client.request("/health")
+                    except RemoteServerError as exc:
+                        return exc.status, {
+                            "configured": True,
+                            "authenticated": False,
+                            "diagnostic": "network_unreachable",
+                            "error": str(exc),
+                        }
                     return 200, {
                         "configured": True,
                         "authenticated": False,
                         "ready": health["dingtalkConfigured"],
+                        "diagnostic": (
+                            "dingtalk_unconfigured" if not health["dingtalkConfigured"] else "ready"
+                        ),
                     }
                 if not s and method == "POST" and path == "/api/v2/server/login":
                     info = self.client.request("/api/v1/auth/dingtalk/start", {})

@@ -40,6 +40,7 @@ const ui = {
   model: null,
   parent: null,
   serverSession: null,
+  authConfig: null,
   devMode: false,
   monitorPanel: "kernels",
   skyDashboard: null,
@@ -197,7 +198,14 @@ async function api(path, body) {
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const response = await fetch((ui.devMode ? "/api/dev" : "/api/v2") + path, opts);
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { status: response.status, devAvailable: data.devAvailable });
+  if (!response.ok)
+    throw Object.assign(new Error(data.error || response.statusText), {
+      status: response.status,
+      devAvailable: data.devAvailable,
+      diagnostic: data.diagnostic,
+      login_mode: data.login_mode,
+      server_url: data.server_url,
+    });
   return data;
 }
 
@@ -428,15 +436,20 @@ async function poll() {
 
 function renderLogin(session) {
   document.body.classList.add("sign-in");
+  const config = ui.authConfig || session;
   const message =
-    session.error ||
-    (session.ready
-      ? "在系统浏览器中选择企业账号并确认，完成后会自动返回工作台。"
-      : "已连接团队服务器。管理员尚未开通钉钉登录，请在开通后刷新。");
+    session.diagnostic === "network_unreachable"
+      ? "\u65e0\u6cd5\u8fde\u63a5\u56e2\u961f\u670d\u52a1\u5668\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u3001VPN \u6216\u8bc1\u4e66\u540e\u91cd\u8bd5\u3002"
+      : session.diagnostic === "dingtalk_unconfigured"
+        ? "\u56e2\u961f\u670d\u52a1\u5668\u5df2\u8fde\u63a5\uff0c\u4f46\u7ba1\u7406\u5458\u5c1a\u672a\u5b8c\u6210\u9489\u9489\u914d\u7f6e\uff0c\u8bf7\u8054\u7cfb\u7ba1\u7406\u5458\u3002"
+        : session.error ||
+          (session.ready
+            ? "在系统浏览器中选择企业账号并确认，完成后会自动返回工作台。"
+          : "\u8bf7\u5148\u5b8c\u6210\u56e2\u961f\u670d\u52a1\u5668\u914d\u7f6e\u3002");
   const shortcut = session.devAvailable
     ? `<div class="dev-entry"><button data-action="dev-entry">${icon("monitor")}开发快速进入</button><small>独立本地工作区，不同步团队数据</small></div>`
     : "";
-  content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>登录 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><button class="primary" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>使用钉钉登录</button><button class="plain" data-action="retry-team">重新连接</button>${shortcut}</div></section>`;
+  content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>\u767b\u5f55 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><fieldset class="login-mode"><legend>\u767b\u5f55\u65b9\u5f0f</legend><label><input type="radio" name="login-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}>\u9489\u9489\u767b\u5f55\uff08\u9ed8\u8ba4\uff09</label><label><input type="radio" name="login-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}>\u672c\u5730\u6a21\u5f0f</label></fieldset><label>\u56e2\u961f\u670d\u52a1\u5668\u5730\u5740<input id="login-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA \u8bc1\u4e66\u8def\u5f84\uff08\u53ef\u9009\uff09<input id="login-ca-file" value="${esc(config.ca_file || "")}"></label><div class="actions"><button class="primary" data-action="save-login-config">\u4fdd\u5b58\u5e76\u91cd\u68c0</button><button class="primary" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>\u4f7f\u7528\u9489\u9489\u767b\u5f55</button><button class="plain" data-action="retry-team">\u91cd\u8bd5\u8fde\u63a5</button></div>${shortcut}</div></section>`;
 }
 
 async function watchTeam() {
@@ -854,6 +867,15 @@ async function command(name, body = {}) {
   $("#notice").textContent = phase(current());
 }
 
+async function saveAuthConfig(prefix) {
+  const mode = document.querySelector(`input[name="${prefix}-login-mode"]:checked`)?.value || "dingtalk";
+  const url = $(`#${prefix}-server-url`)?.value.trim();
+  const ca = $(`#${prefix}-ca-file`)?.value.trim() || null;
+  ui.authConfig = await api("/server/config", { login_mode: mode, server_url: url, ca_file: ca });
+  ui.serverSession = null;
+  return startWorkspace();
+}
+
 async function handle(el) {
   const { view, id, action: name, tab, select } = el.dataset,
     w = current();
@@ -872,7 +894,9 @@ async function handle(el) {
       ui.devMode = true;
       return startWorkspace();
     case "retry-team":
-      return location.reload();
+      return startWorkspace();
+    case "save-login-config":
+      return saveAuthConfig("login");
     case "dingtalk-login": {
       await api("/server/login", {});
       $(".login-card .sub").textContent = "请在浏览器中确认钉钉授权。";
@@ -1005,6 +1029,8 @@ async function handle(el) {
       blockSkyDashboard("login");
       await api("/server/logout", {});
       return location.reload();
+    case "save-auth-config":
+      return saveAuthConfig("auth");
     case "import-work":
       return modal(
         "将本机旧任务关联到当前账号？",
@@ -1140,10 +1166,14 @@ document.addEventListener("submit", (event) => {
 
 async function startWorkspace() {
   try {
+    ui.authConfig = await api("/server/config").catch(() => null);
     ui.serverSession = await api("/server/session").catch((e) => ({
       configured: true,
       error: e.message,
       devAvailable: e.devAvailable,
+      diagnostic: e.diagnostic,
+      login_mode: e.login_mode,
+      server_url: e.server_url,
     }));
     if (ui.serverSession.configured && !ui.serverSession.authenticated) {
       renderLogin(ui.serverSession);

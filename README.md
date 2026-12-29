@@ -10,6 +10,8 @@ Frame Our Work（FOW）是面向内核实验、回归验证和团队协作的本
 python -m pip install -e ".[test,desktop,packaging]"
 ```
 
+双击桌面程序默认使用钉钉登录，客户端配置保存在 `%LOCALAPPDATA%\FrameOurWork\client_config.json`。默认团队入口为 `https://fow.frame.infiscale.cn`；登录页或设置页可切换到本地模式并保存，环境变量 `FOW_LOGIN_MODE`、`FOW_SERVER_URL` 和 `FOW_SERVER_CA_FILE` 优先覆盖本地配置。
+
 本地离线运行，不连接团队服务：
 
 ```powershell
@@ -24,7 +26,7 @@ python fow_app.py --no-server --browser
 
 默认数据库位于 `%LOCALAPPDATA%\FrameOurWork\simulation\work.db`。可用 `--db <path>` 指定独立数据库。团队服务未完成钉钉登录时不会开放本地开发模式；需要离线实验请明确使用 `--no-server`。
 
-本地 API 默认监听 `127.0.0.1:4174`。它只允许 loopback 请求；不要把本地服务绑定到公网地址。未设置团队服务地址时，程序保持本地模式，不会自动连接任何试点服务。IT 可通过外部环境变量 `FOW_SERVER_URL` 和可选的 `FOW_SERVER_CA_FILE` 统一下发团队 HTTPS 入口与 CA 文件；也可在启动时使用 `--server-url` 和 `--server-ca-file`，普通员工无需逐人导入证书。
+本地 API 默认监听 `127.0.0.1:4174`。它只允许 loopback 请求；不要把本地服务绑定到公网地址。需要离线实验请明确使用 `--no-server` 或 `--login-mode local`。IT 可通过外部环境变量 `FOW_SERVER_URL` 和可选的 `FOW_SERVER_CA_FILE` 统一下发团队 HTTPS 入口与 CA 文件；也可在启动时使用 `--server-url`、`--server-ca-file` 和 `--login-mode`，普通员工无需逐人导入证书。
 
 ## 配置
 

@@ -66,13 +66,15 @@ The public certificate on Nginx and the Hub certificate may be different. In eit
 
 ## Desktop configuration and OAuth order
 
-The desktop has no built-in production address. Without `FOW_SERVER_URL` it stays in local-only mode. Configure the exact HTTPS origin (no path or query) and, when the company CA is not in the operating system trust store, its CA file:
+The desktop defaults to DingTalk login and `https://fow.frame.infiscale.cn`; it stores the selected mode and endpoint in `%LOCALAPPDATA%\FrameOurWork\client_config.json`. Configure the exact HTTPS origin (no path or query) and, when the company CA is not in the operating system trust store, its CA file:
 
 ```powershell
 $env:FOW_SERVER_URL = "https://fow.example.invalid"
 $env:FOW_SERVER_CA_FILE = "C:\ProgramData\FrameOurWork\fow-hub-ca.pem"
-python fow_app.py --browser
+python fow_app.py --login-mode dingtalk --browser
 ```
+
+For offline experiments use `python fow_app.py --login-mode local --browser` or select **本地模式** in the login/settings page. The local-only API remains loopback-bound and never accepts a non-local HTTP team URL.
 
 The desktop first calls its local `/api/v2/server/session`; the bridge then calls Hub `GET /health`. After the login button is enabled, it calls Hub `POST /api/v1/auth/dingtalk/start`, opens the returned official `https://login.dingtalk.com/oauth2/auth?...` URL, and waits for DingTalk to call the registered `GET /api/v1/auth/dingtalk/callback` with `state` and `authCode`. The desktop polls Hub `POST /api/v1/auth/dingtalk/finish` until the five-minute pairing expires; only then does it create the authenticated team session and start sync.
 
