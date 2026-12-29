@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import sys
 import threading
@@ -26,6 +27,30 @@ def bundled_icon() -> Path:
         Path(__file__).resolve().parent / "assets" / "fow.ico",
     )
     return next((candidate for candidate in candidates if candidate.exists()), candidates[-1])
+
+
+def set_windows_window_icon(window, icon_path: Path) -> None:
+    """Set both Win32 small and large icons after pywebview creates the HWND."""
+    if os.name != "nt" or not icon_path.exists():
+        return
+    native = getattr(window, "native", None)
+    handle = getattr(native, "Handle", None)
+    if handle is None:
+        return
+    hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle.ToInt32())
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+    ]
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.SendMessageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p
+    ]
+    user32.SendMessageW.restype = ctypes.c_void_p
+    icon = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x10 | 0x40)
+    if icon:
+        for icon_size in (0, 1):
+            user32.SendMessageW(hwnd, 0x0080, icon_size, icon)
 
 
 def main():
@@ -99,12 +124,14 @@ def main():
                 )
             webview.settings["ALLOW_DOWNLOADS"] = True
             webview.create_window(
-                "Frame Our Work · 优化工作台 0.11",
+                "Frame Our Work 0.12",
                 url,
                 width=1380,
                 height=900,
                 min_size=(840, 620),
             )
+            window = webview.windows[0]
+            window.events.shown += lambda: set_windows_window_icon(window, bundled_icon())
             webview.start(icon=str(bundled_icon()))
         else:
             if args.browser:
