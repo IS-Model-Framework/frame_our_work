@@ -61,10 +61,34 @@
       if (direct) return AVATAR_BY_ID[direct];
       return FOW_AVATARS[hashKey(bot) % FOW_AVATARS.length];
     }
-    const explicit = normalizeAvatarId(bot?.avatar);
+    const explicit = normalizeAvatarId(bot?.avatar ?? bot?.avatar_id ?? bot?.avatarId);
     if (explicit) return AVATAR_BY_ID[explicit];
     const key = bot?.bot_id || bot?.botId || bot?.stage_id || bot?.name || "fow-bot";
     return FOW_AVATARS[hashKey(key) % FOW_AVATARS.length];
+  }
+
+  function fallbackMonogram(bot, avatar) {
+    const candidate =
+      typeof bot === "object" && bot
+        ? String(bot.name || bot.bot_id || bot.botId || avatar.label || "B").trim()
+        : String(avatar.label || "B").trim();
+    if (!candidate) return "B";
+    const first = Array.from(candidate)[0] || "B";
+    return /[a-z]/.test(first) ? first.toUpperCase() : first;
+  }
+
+  function handleBotAvatarError(img) {
+    if (!img || img.dataset.botAvatarHandled === "1") return;
+    img.dataset.botAvatarHandled = "1";
+    img.hidden = true;
+    img.setAttribute("aria-hidden", "true");
+    const wrap = img.closest(".bot-avatar");
+    if (!wrap) return;
+    wrap.classList.add("is-fallback");
+    const fb = wrap.querySelector('[data-avatar-fallback="true"]');
+    if (fb) {
+      fb.hidden = false;
+    }
   }
 
   function botAvatarHtml(bot, size = 36, extraClass = "") {
@@ -72,12 +96,31 @@
     const px = Number.isFinite(Number(size)) ? Math.max(18, Math.round(Number(size))) : 36;
     const cls = extraClass ? `bot-avatar ${escapeAttr(extraClass)}` : "bot-avatar";
     const alt = escapeAttr(avatar.label);
-    return `<span class="${cls}" style="width:${px}px;height:${px}px" data-avatar-id="${escapeAttr(avatar.id)}" title="${alt}"><img src="${escapeAttr(avatar.src)}" alt="${alt}" width="${px}" height="${px}" loading="lazy" /></span>`;
+    const tone = hashKey(avatar.id) % 6;
+    const monogram = escapeAttr(fallbackMonogram(bot, avatar));
+    const botTitle =
+      typeof bot === "object" && bot && bot.name ? `${bot.name}（${avatar.label}）` : avatar.label;
+    const fallbackAria = escapeAttr(`${botTitle} 默认头像`);
+    return `<span class="${cls}" style="width:${px}px;height:${px}px;--avatar-px:${px}px" data-avatar-id="${escapeAttr(avatar.id)}" data-avatar-tone="${tone}" title="${alt}"><img src="${escapeAttr(avatar.src)}" alt="${alt}" width="${px}" height="${px}" decoding="async" data-bot-avatar-img="true" onerror="window.handleBotAvatarError&&window.handleBotAvatarError(this)" /><span class="bot-avatar-fallback" data-avatar-fallback="true" role="img" aria-label="${fallbackAria}" hidden>${monogram}</span></span>`;
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener(
+      "error",
+      (event) => {
+        const target = event.target;
+        if (target && target.tagName === "IMG" && target.dataset?.botAvatarImg === "true") {
+          handleBotAvatarError(target);
+        }
+      },
+      true,
+    );
   }
 
   window.FOW_AVATARS = FOW_AVATARS;
   window.FOW_AVATAR_MAP = AVATAR_BY_ID;
   window.normalizeBotAvatarId = normalizeAvatarId;
   window.resolveBotAvatar = resolveBotAvatar;
+  window.handleBotAvatarError = handleBotAvatarError;
   window.botAvatarHtml = botAvatarHtml;
 })();

@@ -24,6 +24,97 @@ dialog:has(#bot-editor-form) {
   object-fit: cover;
 }
 
+.bot-avatar.is-fallback img,
+.bot-avatar img[hidden] {
+  display: none !important;
+}
+
+.bot-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-weight: 700;
+  font-size: max(10px, calc(var(--avatar-px, 36px) * 0.44));
+  line-height: 1;
+  color: var(--brand);
+  background: var(--brand-soft);
+  user-select: none;
+}
+
+.bot-avatar-fallback[hidden] {
+  display: none !important;
+}
+
+.bot-avatar[data-avatar-tone="1"] .bot-avatar-fallback {
+  color: var(--ctp-teal);
+  background: color-mix(in srgb, var(--ctp-teal) 15%, var(--surface-2));
+}
+
+.bot-avatar[data-avatar-tone="2"] .bot-avatar-fallback {
+  color: var(--ctp-mauve);
+  background: color-mix(in srgb, var(--ctp-mauve) 15%, var(--surface-2));
+}
+
+.bot-avatar[data-avatar-tone="3"] .bot-avatar-fallback {
+  color: var(--ctp-peach);
+  background: color-mix(in srgb, var(--ctp-peach) 16%, var(--surface-2));
+}
+
+.bot-avatar[data-avatar-tone="4"] .bot-avatar-fallback {
+  color: var(--ctp-green);
+  background: color-mix(in srgb, var(--ctp-green) 15%, var(--surface-2));
+}
+
+.bot-avatar[data-avatar-tone="5"] .bot-avatar-fallback {
+  color: var(--ctp-sapphire);
+  background: color-mix(in srgb, var(--ctp-sapphire) 15%, var(--surface-2));
+}
+
+.bot-readonly-hint {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bot-refresh-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.bot-refresh-toggle input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}
+
+.bot-refresh-hint {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.avatar-tile.is-auto {
+  justify-content: center;
+  min-height: 58px;
+  border-style: dashed;
+}
+
+.avatar-tile .bot-avatar {
+  pointer-events: none;
+}
+
 /* Bot Library List & Drawer Enhancements */
 .bot-card-row {
   display: flex;

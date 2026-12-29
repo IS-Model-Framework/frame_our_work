@@ -230,6 +230,11 @@ function isNonBlockingControl(source) {
       d.botDomain ||
       d.botMode ||
       d.botSelect ||
+      d.botEdit != null ||
+      d.botClone != null ||
+      d.avatarPick != null ||
+      d.timePreset != null ||
+      d.removeSkill != null ||
       d.botMonitorStatus != null ||
       d.bmFocus != null ||
       d.bmOpenBot != null ||
@@ -251,7 +256,7 @@ function isNonBlockingControl(source) {
       d.source ||
       d.testModel != null ||
       d.zoom != null ||
-      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all", "refresh-bot-monitor"].includes(
+      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all", "refresh-bot-monitor", "add-bot-skill"].includes(
         d.action,
       ),
   );
@@ -890,6 +895,7 @@ async function handle(el) {
   }
   if (await workspaceAction(el, w)) return;
   if (typeof handleBotMonitorAction === "function" && (await handleBotMonitorAction(el))) return;
+  if (typeof handleBotLibraryAction === "function" && (await handleBotLibraryAction(el))) return;
   if (view) {
     if (view === "settings") ui.providers = (await api("/models")).providers;
     if (view === "bots") await loadBotsData().catch(() => {});
@@ -1157,7 +1163,8 @@ async function startWorkspace() {
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
-    ui.bots = botsRes?.bots || [];
+    ui.botCapabilities = botsRes?.capabilities || null;
+    ui.bots = typeof normalizeBotList === "function" ? normalizeBotList(botsRes?.bots || []) : (botsRes?.bots || []);
     ui.botActivity = actRes;
     ui.compareData = cmpRes;
     applyOverview(overview);
