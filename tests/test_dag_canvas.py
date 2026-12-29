@@ -11,7 +11,7 @@ from fow.api.http import serve
 
 
 @pytest.fixture
-def page(tmp_path, monkeypatch):
+def canvas_browser(tmp_path, monkeypatch):
     pw = pytest.importorskip("playwright.sync_api")
     for key in ("FOW_PALLAS_REPO", "FOW_LLOSCOPE_REPO", "FOW_FLEX_DOCS", "FOW_RUN_ROOT"):
         monkeypatch.setenv(key, str(tmp_path / key))
@@ -28,17 +28,11 @@ def page(tmp_path, monkeypatch):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            status, work = server.api.dispatch(
-                "POST", "/api/v2/works", {"title": "DAG 交互测试", "objective": "仅检查画布"}
-            )
-            assert status == 201, work
             p = browser.new_page(viewport={"width": 1380, "height": 900})
             p.set_default_timeout(6000)
             errors = []
             p.on("pageerror", lambda error: errors.append(str(error)))
-            p.goto(f"http://127.0.0.1:{server.server_port}/")
-            p.locator(".task-title-cell button").first.wait_for()
-            yield p
+            yield p, server
             assert not errors, errors
         finally:
             browser.close()
@@ -47,6 +41,85 @@ def page(tmp_path, monkeypatch):
             server.server_close()
             server.executor.close()
             store.close()
+
+
+@pytest.fixture
+def page(canvas_browser):
+    p, server = canvas_browser
+    status, work = server.api.dispatch(
+        "POST", "/api/v2/works", {"title": "DAG 交互测试", "objective": "仅检查画布"}
+    )
+    assert status == 201, work
+    p.goto(f"http://127.0.0.1:{server.server_port}/")
+    p.locator(".task-title-cell button").first.wait_for()
+    return p
+
+
+def test_custom_bot_template_roundtrip(canvas_browser):
+    page, server = canvas_browser
+    base = f"http://127.0.0.1:{server.server_port}/"
+    page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base) else r.abort())
+    page.route("**/api/v2/flex", lambda r: r.fulfill(json={}))
+    page.goto(base)
+    page.locator('nav [data-view="bots"]').click()
+    for version, mode in [(1, "before_start"), (2, "both")]:
+        page.locator('[data-action="new-bot"]').click()
+        form = page.locator("#create-bot-form")
+        form.locator('[name="name"]').fill(f"审阅 {version}")
+        form.locator('[name="bot_id"]').fill("local-audit")
+        form.locator('[name="domain"]').select_option("通用")
+        form.locator('[name="gate_mode"]').select_option(mode)
+        page.locator('[data-action="submit-new-bot"]').click()
+        form.wait_for(state="hidden")
+
+    page.locator("#bot-version-select").select_option("1")
+    page.locator('[data-bot-to-template="local-audit"]').click()
+    rows = page.locator("[data-struct-row]")
+    rows.first.wait_for()
+    assert rows.count() == 1
+    assert "local-audit · v1" in rows.first.inner_text()
+    assert rows.first.locator("select").input_value() == "before_start"
+    assert page.locator("#struct-tpl-domain").input_value() == "通用"
+    page.locator("#struct-tpl-name").fill("审阅流程")
+    page.locator("#struct-tpl-note").fill("双上游")
+    page.locator("#struct-add-bot").select_option("local-audit")
+    for _ in range(2):
+        page.locator('[data-action="struct-add-row"]').click()
+    for row, key in zip(rows.all(), ["prepare", "review", "finish"], strict=True):
+        field = row.locator(".struct-id-input")
+        field.fill(key)
+        field.press("Tab")
+    rows.nth(1).locator("select").select_option("after_finish")
+    rows.nth(1).locator('[value="prepare"][type="checkbox"]').uncheck()
+    rows.nth(2).locator('[value="prepare"][type="checkbox"]').check()
+
+    def snapshot():
+        return rows.evaluate_all("""rows => rows.map(r => [r.querySelector('.struct-id-input').value,
+            r.children[1].textContent, r.querySelector('select').value,
+            [...r.querySelectorAll('input:checked')].map(el => el.value)])""")
+
+    expected = snapshot()
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/v2/templates") and r.request.method == "POST"
+    ) as response:
+        page.locator('[data-action="save-structured-tpl"]').click()
+    assert response.value.status == 201
+    saved = response.value.json()
+    assert saved["profile"] == "custom-bot-dag"
+    assert [b["version"] for b in saved["bots"]] == [1, 2, 2]
+    assert sorted(saved["graph"]["edges"]) == [[0, 2], [1, 2]]
+    page.locator('[data-tpl-stage="finish"]').wait_for()
+    page.reload()
+    page.locator('nav [data-view="templates"]').click()
+    page.locator('[data-template="custom-bot-dag"]').click()
+    assert page.locator("#template-version").input_value() == str(saved["graph"]["version"])
+    assert "finish · 起止均验收" in page.locator('[data-tpl-stage="finish"]').inner_text()
+    page.locator('.stage-inspector [data-tpl-mode="structured"]').click()
+    assert page.locator("#struct-tpl-name").input_value() == "审阅流程"
+    assert page.locator("#struct-tpl-note").input_value() == "双上游"
+    assert page.locator("#struct-tpl-domain").input_value() == "通用"
+    assert snapshot() == expected
+    shot(page, "custom-template-reopened")
 
 
 def camera(page):

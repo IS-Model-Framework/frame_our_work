@@ -1343,6 +1343,7 @@ function templateView() {
     return `<section class="page templates-page">${topHeader}${renderPromptTemplateBuilder()}</section>`;
   }
   if (studioMode === "structured") {
+    if (!ui.structuredTpl && entry?.structured) ui.structuredTpl = structuredStateFromEntry(entry);
     if (!ui.structuredTpl) {
       const state = ensureStructuredBuilderState();
       // Different Bot profiles may share a stage key. Seed a unique instance chain.
@@ -1446,7 +1447,8 @@ function templateView() {
             <span class="meta-chip">${icon("clock")}累计复用 ${stageUsageCalls.length} 次</span>
           </div>
           <div class="stage-meta-row">
-            <span class="meta-chip">${icon("fork")}上游依赖：${activeStage.parents.map((t) => esc(t.name)).join("、") || "无（起点）"}</span>
+            ${entry.structured ? `<span class="meta-chip">实例：${esc(activeStage.id)} · ${esc(gateModeLabel(activeStage.gateMode))}</span>` : ""}
+            <span class="meta-chip">${icon("fork")}上游依赖：${activeStage.parents.map((t) => esc(entry.structured ? t.id : t.name)).join("、") || "无（起点）"}</span>
           </div>
           ${
             activeStage.instructions
@@ -1472,7 +1474,7 @@ function templateView() {
           ${draft.dirty ? `<button type="button" data-action="reset-tpl-draft">重置修改</button>` : ""}
           ${
             entry.structured
-              ? `<button type="button" class="primary" data-tpl-mode="structured">${icon("sliders")}在结构化编辑器中修改</button>`
+              ? `<button type="button" class="primary" data-tpl-mode="structured" data-edit-structured="${entry.graph.version}">${icon("sliders")}在结构化编辑器中修改</button>`
               : `<button type="button" class="primary" data-action="save-tpl-direct">${icon("fork")}${draft.dirty ? "保存为新版本" : "另存派生版本"}</button>`
           }
         </div>
@@ -1502,7 +1504,7 @@ function templateView() {
           ? `<span id="tpl-dirty-pill" class="dirty-pill" ${draft.dirty ? "" : "hidden"}>${icon("edit")}有未保存修改</span>
              <button id="tpl-top-save" type="button" data-action="save-tpl-direct" ${draft.dirty ? 'class="primary"' : ""}>${icon("fork")}${draft.dirty ? "保存为新版本" : "另存派生版本"}</button>
              <button class="${draft.dirty ? "" : "primary"}" data-run="${p}" data-version="${entry.graph.version}">${icon("plus")}从模板新建任务</button>`
-          : `<button type="button" class="primary" data-tpl-mode="structured">${icon("plus")}新建结构化模板</button>`
+          : `<button type="button" class="primary" data-tpl-mode="structured" data-new-structured="${esc(entry.domain)}">${icon("plus")}新建结构化模板</button>`
       }
       ${entry.sourceWork && byId(entry.sourceWork)?.draft ? `<button data-template-edit="${esc(entry.sourceWork)}">${icon("edit")}打开源草稿</button>` : ""}
     </div>
@@ -1590,11 +1592,13 @@ function templateView() {
                     s.attachedNode ||
                     s.children.find((n) => n.ref === s.selected) ||
                     s.children[0];
-                  const cap = s.attachedNode
-                    ? `技能包 · ${s.attachedNode.title} v${s.attachedNode.version}`
-                    : kid && kid.name !== s.name
-                      ? `${kid.name} v${kid.version}`
-                      : s.gate;
+                  const cap = entry.structured
+                    ? `${s.id} · ${gateModeLabel(s.gateMode)}`
+                    : s.attachedNode
+                      ? `技能包 · ${s.attachedNode.title} v${s.attachedNode.version}`
+                      : kid && kid.name !== s.name
+                        ? `${kid.name} v${kid.version}`
+                        : s.gate;
                   const tplState = isChanged ? "now" : s.attachedNode ? "attached" : "blueprint";
                   return `<button type="button" data-tpl-stage="${esc(s.id)}" class="stage ${tplState} ${codeOnly ? "is-code-only" : "is-agent"} ${isSel ? "is-selected" : ""}" style="left:${x}px;top:${y}px" aria-pressed="${isSel}">
                     <span class="stage-head"><span class="stage-num">${String(i + 1).padStart(2, "0")}</span>${dagBotIcon(s, codeOnly)}<b>${esc(s.name)}</b><em>${isChanged ? "已改" : s.attachedNode ? "含技能包" : "v" + s.version}</em></span>
@@ -2096,9 +2100,11 @@ async function workspaceAction(el, w) {
     ui.selectedBotId = d.botSelect;
     render();
   } else if (d.botToTemplate) {
-    const bot = (ui.bots || []).find((b) => b.bot_id === d.botToTemplate);
-    if (bot) {
-      const state = ensureStructuredBuilderState();
+    const item = (ui.bots || []).find((b) => b.bot_id === d.botToTemplate);
+    if (item) {
+      const { view: bot } = getActiveBotView(item);
+      const state = (ui.structuredTpl ??= structuredStateFromEntry({ domain: bot.domain }));
+      state.addIndex = ui.bots.indexOf(item);
       const baseId = bot.stage_id || bot.bot_id.replace(/[^a-zA-Z0-9_]/g, "_");
       let instId = baseId;
       let idx = 2;
@@ -2174,6 +2180,14 @@ async function workspaceAction(el, w) {
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
   } else if (d.tplMode) {
+    if (d.editStructured) {
+      const entry = ui.templates.catalog.find((e) => e.structured &&
+        e.profile === ui.templateProfile && e.graph.version === Number(d.editStructured));
+      if (!entry) throw Error("未找到该模板版本，请刷新后重试。");
+      ui.structuredTpl = structuredStateFromEntry(entry);
+    } else if (d.newStructured) {
+      ui.structuredTpl = structuredStateFromEntry({ domain: d.newStructured });
+    }
     ui.tplMode = d.tplMode;
     if (!ui.bots?.length) await loadBotsData().catch(() => {});
     render();

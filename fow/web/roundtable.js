@@ -405,6 +405,15 @@ function hydrateRunLivePanels(w) {
  * Dual-Driven Template Studio Builders (Prompt-Driven + Structured Builder)
  * ---------------------------------------------------------------------- */
 
+function structuredStateFromEntry(entry) {
+  return {
+    name: entry.label || "",
+    domain: entry.domain || "通用",
+    note: entry.note || "",
+    bots: (entry.bots || []).map((b) => ({ ...b, dependsOn: [...b.dependsOn] })),
+  };
+}
+
 function ensureStructuredBuilderState() {
   if (!ui.structuredTpl) {
     const bots = ui.bots || [];
