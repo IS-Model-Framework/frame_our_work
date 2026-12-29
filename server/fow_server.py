@@ -794,7 +794,7 @@ class Hub:
             return
         self._refresh_stop.set()
         if thread is not threading.current_thread():
-            thread.join(timeout=max(5.0, self.scan_interval + 1.0))
+            thread.join()
         if not thread.is_alive():
             self._refresh_thread = None
 
