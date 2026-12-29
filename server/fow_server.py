@@ -514,7 +514,21 @@ class Hub:
             raise ValueError
         if BOT_SERVER_FIELDS.intersection(data):
             raise ValueError("ownership and edit metadata are server-managed")
-        bot_id = str(bot_id or data.get("bot_id") or data.get("botId") or "").strip()
+        if bot_id is not None:
+            if not isinstance(bot_id, str):
+                raise ValueError("invalid bot id")
+            bot_id = bot_id.strip()
+        else:
+            raw_bot_id = data.get("bot_id") if data.get("bot_id") is not None else data.get("botId")
+            if raw_bot_id is None or (isinstance(raw_bot_id, str) and not raw_bot_id.strip()):
+                raw_name = data.get("name")
+                name_str = raw_name if isinstance(raw_name, str) else ""
+                slug = re.sub(r"[^a-z0-9]+", "-", name_str.lower()).strip("-")[:24]
+                bot_id = f"bot-{slug or 'custom'}-{secrets.token_hex(3)}"
+            elif isinstance(raw_bot_id, str):
+                bot_id = raw_bot_id.strip()
+            else:
+                raise ValueError("invalid bot id")
         if not BOT_ID.fullmatch(bot_id):
             raise ValueError("invalid bot id")
         requested_editors = data.get("editors", data.get("editorIds", []))
@@ -571,13 +585,36 @@ class Hub:
             merged.pop("baseVersion", None)
             merged.pop("editors", None)
             merged.pop("editorIds", None)
-            if "avatar" not in merged and "avatarId" in merged:
-                merged["avatar"] = merged["avatarId"]
-            if "memory_refresh_time" not in merged and "memoryRefreshTime" in merged:
-                merged["memory_refresh_time"] = merged["memoryRefreshTime"]
-            if "memory_refresh_timezone" not in merged and "memoryRefreshTimezone" in merged:
-                merged["memory_refresh_timezone"] = merged["memoryRefreshTimezone"]
-            merged.setdefault("avatar", "avatar-01")
+            merged.pop("botId", None)
+            if any(k in data for k in ("avatar", "avatar_id", "avatarId")):
+                raw_avatar = None
+                for key_name in ("avatar", "avatar_id", "avatarId"):
+                    if key_name not in data:
+                        continue
+                    candidate = data[key_name]
+                    if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+                        continue
+                    raw_avatar = candidate
+                    break
+                if raw_avatar is None:
+                    merged["avatar"] = current.get("avatar") or "avatar-01"
+                elif isinstance(raw_avatar, str):
+                    merged["avatar"] = raw_avatar.strip()
+                else:
+                    merged["avatar"] = raw_avatar
+            elif not merged.get("avatar"):
+                merged["avatar"] = "avatar-01"
+            merged.pop("avatarId", None)
+            merged.pop("avatar_id", None)
+            if "memory_ref" not in data and "memoryRef" in data:
+                merged["memory_ref"] = data["memoryRef"]
+            merged.pop("memoryRef", None)
+            if "memory_refresh_time" not in data and "memoryRefreshTime" in data:
+                merged["memory_refresh_time"] = data["memoryRefreshTime"]
+            merged.pop("memoryRefreshTime", None)
+            if "memory_refresh_timezone" not in data and "memoryRefreshTimezone" in data:
+                merged["memory_refresh_timezone"] = data["memoryRefreshTimezone"]
+            merged.pop("memoryRefreshTimezone", None)
             merged["bot_id"] = bot_id
             merged["version"] = version
             merged["created_by"] = owner
@@ -612,9 +649,23 @@ class Hub:
             raise Problem(404, "bot not found")
         return row
 
+    @staticmethod
+    def _bot_definition_from_stored(bot):
+        normalized = dict(bot)
+        if normalized.get("runtime") is None:
+            normalized["runtime"] = {}
+        if (
+            normalized.get("execution_mode", "agent") != "code_only"
+            and not normalized.get("agent")
+            and isinstance(normalized.get("runtime"), dict)
+            and normalized["runtime"].get("agent")
+        ):
+            normalized["agent"] = normalized["runtime"]["agent"]
+        return BotDefinition.from_server_dict(normalized)
+
     def _refresh_projection(self, principal, bot):
         try:
-            definition = BotDefinition.from_server_dict(bot)
+            definition = self._bot_definition_from_stored(bot)
         except (TypeError, ValueError):
             return {
                 "memory_refresh_enabled_runtime": False,
@@ -695,7 +746,7 @@ class Hub:
         return self._run_bot_refresh(principal["team"], bot, manual=manual)
 
     def _run_bot_refresh(self, team, bot_data, *, manual=False):
-        definition = BotDefinition.from_server_dict(bot_data)
+        definition = self._bot_definition_from_stored(bot_data)
         scope = f"{self.corp}:{team}"
         service = HubMemoryRefreshService(
             self.memory_refresh_store, corp=self.corp, team=team, clock=self.clock

@@ -529,7 +529,7 @@ class DesktopTeam:
                 if method == "POST" and path == "/api/v2/server/logout":
                     self.close()
                     return 200, {"ok": True}
-                # Team Bot status/list/activity and manual memory refresh are Hub-authoritative.
+                # Team Bot status/list/activity, creation/version writes, and manual memory refresh are Hub-authoritative.
                 if method == "GET" and (
                     path == "/api/v2/bots"
                     or path == "/api/v2/bots/activity"
@@ -548,6 +548,17 @@ class DesktopTeam:
                         return 200, s.client.request(path, body or {}, s.token)
                     except RemoteServerError as exc:
                         return exc.status, {"error": str(exc)}
+                if method == "POST" and (path == "/api/v2/bots" or path.startswith("/api/v2/bots/")):
+                    parts = path.split("/")
+                    if (
+                        path == "/api/v2/bots"
+                        or (len(parts) == 5 and bool(parts[4]))
+                        or (len(parts) == 6 and bool(parts[4]) and parts[5] == "versions")
+                    ):
+                        try:
+                            return 200, s.client.request(path, body or {}, s.token)
+                        except RemoteServerError as exc:
+                            return exc.status, {"error": str(exc)}
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
                 if method == "POST" and path == "/api/v2/server/share":

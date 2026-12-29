@@ -159,12 +159,10 @@ def test_real_serve_bot_avatars_match_monitor_center_and_readonly_lock(live_serv
             page.locator('[data-action="submit-new-bot"]').click()
             page.locator('#create-bot-form').wait_for(state="hidden")
 
-            # Custom bot on df89e6b has no `can_edit` / edit capability => strictly read-only.
+            # Custom bot created locally now exposes authoritative owner/can_edit from FowApi.
             assert page.locator(".bot-drawer h2").inner_text().strip() == "本地验收只读检查 Bot"
-            assert page.locator(".bot-drawer [data-bot-edit]").count() == 0
-            assert page.locator('.bot-drawer [data-bot-edit-disabled="unsupported"]').is_visible()
-            assert "只读" in page.locator('[data-bot-readonly-hint="unsupported"]').inner_text()
-            assert page.locator("[data-bot-creator]").inner_text().strip() == "未知"
+            assert page.locator('.bot-drawer [data-bot-edit="local-ro-check"]').is_visible()
+            assert page.locator("[data-bot-creator]").inner_text().strip() == "local-user"
 
             # 3. Verify Monitor Center uses the exact same avatar IDs for the exact same Bots.
             page.locator('nav [data-view="monitor"]').click()
@@ -364,8 +362,34 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
     }
     teammate_bot["versions"] = [dict(teammate_bot)]
 
+    unsupported_bot = {
+        "bot_id": "legacy-unsupported-bot",
+        "version": 1,
+        "latest_version": 1,
+        "name": "旧服务端只读 Bot",
+        "description": "缺少编辑能力声明",
+        "domain": "通用",
+        "tags": ["通用"],
+        "visibility": "team",
+        "avatar": "avatar-08",
+        "soul": "服务端未返回 can_edit 与 created_by。",
+        "memory_ref": None,
+        "memory_refresh_time": None,
+        "memory_refresh_timezone": None,
+        "skills": [],
+        "constraints": {},
+        "execution_mode": "agent",
+        "runtime": {"agent": "codex", "agentSource": None, "model": None, "reasoningEffort": None},
+        "code_entrypoint": None,
+        "callable_bots": [],
+        "acceptance_gate": {"mode": "none", "auto_checks": []},
+        "source": "custom",
+        "runtime_stats": {"status": "idle", "active_run_count": 0, "invocation_count": 0},
+    }
+    unsupported_bot["versions"] = [dict(unsupported_bot)]
+
     state: dict = {
-        "bots": [bot_v1, teammate_bot],
+        "bots": [bot_v1, teammate_bot, unsupported_bot],
         "post_bots_calls": 0,
         "version_requests": [],
         "force_status": None,
@@ -465,9 +489,9 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
                             "status": "idle",
                             "active_run_count": 0,
                             "invocation_count": 0,
-                            "created_by": b["created_by"],
-                            "can_edit": b["can_edit"],
-                            "editable": b["editable"],
+                            "created_by": b.get("created_by"),
+                            "can_edit": b.get("can_edit"),
+                            "editable": b.get("editable"),
                         }
                         for b in state["bots"]
                     ],
@@ -496,7 +520,13 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
             page.locator('nav [data-view="bots"]').click()
             page.locator(".bots-list .bot-card").first.wait_for()
 
-            # 1. Teammate bot (can_edit: false) stays strictly read-only.
+            # 1. Teammate bot (can_edit: false) & legacy bot (no can_edit) stay strictly read-only.
+            page.locator('[data-bot-select="legacy-unsupported-bot"]').click()
+            assert page.locator(".bot-drawer [data-bot-edit]").count() == 0
+            assert page.locator('.bot-drawer [data-bot-edit-disabled="unsupported"]').is_visible()
+            assert "只读" in page.locator('[data-bot-readonly-hint="unsupported"]').inner_text()
+            assert page.locator("[data-bot-creator]").inner_text().strip() == "未知"
+
             page.locator('[data-bot-select="teammate-readonly-bot"]').click()
             assert page.locator(".bot-drawer [data-bot-edit]").count() == 0
             assert page.locator('.bot-drawer [data-bot-edit-disabled="forbidden"]').is_visible()
