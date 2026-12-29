@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import ssl
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fow.domain import canonical_json, utc_now
 from fow.sharing import validate
@@ -21,6 +23,16 @@ CONFIG = ROOT / "config"
 CALLBACK = "/api/v1/auth/dingtalk/callback"
 LOGIN = "https://login.dingtalk.com/oauth2/auth"
 API = "https://api.dingtalk.com/v1.0"
+
+BOT_SERVER_FIELDS = frozenset(
+    {
+        "owner", "owner_id", "ownerId", "created_by", "createdBy",
+        "created_at", "createdAt", "author", "can_edit", "canEdit", "editable",
+    }
+)
+BOT_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{1,48}\Z")
+AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
+CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 
 
 def skypilot_dashboard_config(cfg):
@@ -98,6 +110,7 @@ class Hub:
         self.corp = cfg.get("DINGTALK_CORP_ID", "")
         self.members = members
         self.changed = threading.Condition()
+        self.bot_lock = threading.Lock()
         self.pending = {}
         self.sessions = {}
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -119,6 +132,10 @@ class Hub:
         CREATE TABLE IF NOT EXISTS run_runs(
          corp TEXT, team TEXT, run_id TEXT, content TEXT, updated TEXT,
          PRIMARY KEY(corp,team,run_id));
+        CREATE TABLE IF NOT EXISTS bots(
+         corp TEXT, team TEXT, bot_id TEXT, version INTEGER, owner TEXT, author TEXT,
+         editors TEXT NOT NULL DEFAULT '[]', content TEXT, created_at TEXT,
+         PRIMARY KEY(corp,team,bot_id,version));
         """)
 
     def ready(self):
@@ -332,6 +349,211 @@ class Hub:
             result = [row for row in result if row.get("id") == asset_id]
         return result
 
+    @staticmethod
+    def _validate_bot_fields(data):
+        avatar = data.get("avatar", "avatar-01")
+        if not isinstance(avatar, str) or not AVATAR_ID.fullmatch(avatar):
+            raise ValueError("avatar must be avatar-01 through avatar-20")
+        refresh = data.get("memory_refresh_time")
+        if refresh is not None and (
+            not isinstance(refresh, str) or not CLOCK_TIME.fullmatch(refresh)
+        ):
+            raise ValueError("memory_refresh_time must use HH:MM")
+        timezone_name = data.get("memory_refresh_timezone")
+        if timezone_name is not None:
+            if not isinstance(timezone_name, str) or not timezone_name.strip():
+                raise ValueError("memory_refresh_timezone must be an IANA timezone")
+            try:
+                ZoneInfo(timezone_name)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError("memory_refresh_timezone must be an IANA timezone") from exc
+        if refresh is not None and timezone_name is None:
+            raise ValueError("memory_refresh_timezone is required")
+        editors = data.get("editors", data.get("editorIds", []))
+        if not isinstance(editors, list) or any(
+            not isinstance(editor, str) or not editor.strip() for editor in editors
+        ):
+            raise ValueError("editors must be a list of member ids")
+        if len(set(editors)) != len(editors):
+            raise ValueError("editors must not contain duplicates")
+
+    def _team_member_ids(self, team):
+        return {
+            key(self.corp + "\0" + uid)
+            for uid, entry in self.members.items()
+            if entry.get("corpId") == self.corp
+            and entry.get("teamId", entry.get("team")) == team
+            and entry.get("handle")
+            and entry.get("role") in ("reader", "author", "publisher")
+        }
+
+    def _bot_editors(self, row):
+        try:
+            editors = json.loads(row["editors"] or "[]")
+        except (TypeError, ValueError):
+            raise Problem(500, "stored bot editor metadata is invalid")
+        if not isinstance(editors, list):
+            raise Problem(500, "stored bot editor metadata is invalid")
+        return editors
+
+    def _bot_can_edit(self, principal, row):
+        return principal["member"] == row["owner"] or principal["member"] in self._bot_editors(row)
+
+    def bots(self, token):
+        principal = self.principal(token)
+        if not self.can(principal, "read"):
+            raise Problem(403, "current account cannot read bots")
+        rows = self.db.execute(
+            """
+            SELECT b.* FROM bots b
+            JOIN (
+                SELECT bot_id, MAX(version) AS version
+                FROM bots WHERE corp=? AND team=? GROUP BY bot_id
+            ) latest ON latest.bot_id=b.bot_id AND latest.version=b.version
+            WHERE b.corp=? AND b.team=? ORDER BY b.bot_id
+            """,
+            (self.corp, principal["team"], self.corp, principal["team"]),
+        ).fetchall()
+        result = []
+        for row in rows:
+            bot = json.loads(row["content"])
+            if bot.get("visibility") == "private" and not self._bot_can_edit(principal, row):
+                continue
+            editable = self._bot_can_edit(principal, row)
+            bot.update(
+                created_by=row["owner"],
+                owner=row["owner"],
+                author=row["author"],
+                editors=self._bot_editors(row),
+                editorIds=self._bot_editors(row),
+                can_edit=editable,
+                editable=editable,
+            )
+            result.append(bot)
+        return {"bots": result}
+
+    def bot_versions(self, token, bot_id):
+        principal = self.principal(token)
+        if not self.can(principal, "read"):
+            raise Problem(403, "current account cannot read bots")
+        rows = self.db.execute(
+            "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version",
+            (self.corp, principal["team"], bot_id),
+        ).fetchall()
+        if not rows:
+            raise Problem(404, "bot not found")
+        if any(json.loads(row["content"]).get("visibility") == "private" and not self._bot_can_edit(principal, row) for row in rows):
+            raise Problem(404, "bot not found")
+        versions = []
+        for row in rows:
+            bot = json.loads(row["content"])
+            bot.update(
+                owner=row["owner"],
+                created_by=row["owner"],
+                author=row["author"],
+                editors=self._bot_editors(row),
+                editorIds=self._bot_editors(row),
+                can_edit=self._bot_can_edit(principal, row),
+                editable=self._bot_can_edit(principal, row),
+            )
+            versions.append(bot)
+        return {"botId": bot_id, "versions": versions}
+
+    def put_bot(self, token, bot_id, data, base_version=None):
+        principal = self.principal(token)
+        if not isinstance(data, dict):
+            raise ValueError
+        if BOT_SERVER_FIELDS.intersection(data):
+            raise ValueError("ownership and edit metadata are server-managed")
+        bot_id = str(bot_id or data.get("bot_id") or data.get("botId") or "").strip()
+        if not BOT_ID.fullmatch(bot_id):
+            raise ValueError("invalid bot id")
+        requested_editors = data.get("editors", data.get("editorIds", []))
+        if not isinstance(requested_editors, list):
+            raise ValueError("editors must be a list of member ids")
+        with self.bot_lock, self.db:
+            latest = self.db.execute(
+                "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+                (self.corp, principal["team"], bot_id),
+            ).fetchone()
+            if latest:
+                if not self._bot_can_edit(principal, latest):
+                    raise Problem(403, "bot is not editable by this account")
+                try:
+                    requested = int(
+                        base_version
+                        if base_version is not None
+                        else data.get("base_version", data.get("baseVersion"))
+                    )
+                except (TypeError, ValueError):
+                    raise ValueError("base_version is required") from None
+                if requested != int(latest["version"]):
+                    raise Problem(409, "bot base version is stale")
+                current = json.loads(latest["content"])
+                version = int(latest["version"]) + 1
+                owner = latest["owner"]
+                editors = requested_editors if "editors" in data or "editorIds" in data else self._bot_editors(latest)
+            else:
+                if not self.can(principal, "edit"):
+                    raise Problem(403, "current account cannot create bots")
+                other_team = self.db.execute(
+                    "SELECT 1 FROM bots WHERE corp=? AND bot_id=? AND team<>? LIMIT 1",
+                    (self.corp, bot_id, principal["team"]),
+                ).fetchone()
+                if other_team:
+                    raise Problem(403, "bot belongs to another team")
+                current = {}
+                version = 1
+                owner = principal["member"]
+                editors = requested_editors
+            if not isinstance(editors, list) or any(
+                not isinstance(editor, str) or not editor.strip() for editor in editors
+            ):
+                raise ValueError("editors must be a list of member ids")
+            if len(set(editors)) != len(editors):
+                raise ValueError("editors must not contain duplicates")
+            if any(editor not in self._team_member_ids(principal["team"]) for editor in editors):
+                raise Problem(403, "bot editor must belong to the current team")
+            if latest and ("editors" in data or "editorIds" in data) and principal["member"] != owner:
+                raise Problem(403, "only the bot owner can change editors")
+            merged = dict(current)
+            merged.update(data)
+            merged.pop("base_version", None)
+            merged.pop("baseVersion", None)
+            merged.pop("editors", None)
+            merged.pop("editorIds", None)
+            if "avatar" not in merged and "avatarId" in merged:
+                merged["avatar"] = merged["avatarId"]
+            if "memory_refresh_time" not in merged and "memoryRefreshTime" in merged:
+                merged["memory_refresh_time"] = merged["memoryRefreshTime"]
+            if "memory_refresh_timezone" not in merged and "memoryRefreshTimezone" in merged:
+                merged["memory_refresh_timezone"] = merged["memoryRefreshTimezone"]
+            merged.setdefault("avatar", "avatar-01")
+            merged["bot_id"] = bot_id
+            merged["version"] = version
+            merged["created_by"] = owner
+            merged["author"] = principal["member"]
+            merged["created_at"] = utc_now()
+            self._validate_bot_fields(dict(merged, editors=editors))
+            self.db.execute(
+                "INSERT INTO bots(corp,team,bot_id,version,owner,author,editors,content,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    self.corp, principal["team"], bot_id, version, owner, principal["member"],
+                    canonical_json(editors), canonical_json(merged), merged["created_at"],
+                ),
+            )
+        merged.update(
+            owner=owner, created_by=owner, author=principal["member"],
+            editors=editors, editorIds=editors, can_edit=True, editable=True,
+        )
+        return {"bot": merged}
+
+    def bot_activity(self, token):
+        rows = self.bots(token)["bots"]
+        for bot in rows:
+            bot.update(status="idle", active_run_count=0, invocation_count=0, active_runs=[])
+        return {"generated_at": utc_now(), "bots": rows}
+
     def put_asset(self, token, team_id, row, action=None):
         p = self.principal(token)
         if team_id != p["team"]:
@@ -543,6 +765,27 @@ def make_handler(hub):
                     hub.sessions.pop(key(token), None)
                     hub.changed.notify_all()
                     return {"ok": True}
+            if path == "/api/v2/bots" and get:
+                return hub.bots(token)
+            if path == "/api/v2/bots" and not get:
+                return hub.put_bot(token, None, body)
+            if path == "/api/v2/bots/activity" and get:
+                return hub.bot_activity(token)
+            if path.startswith("/api/v2/bots/") and not get:
+                parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "versions":
+                    return hub.put_bot(token, parts[4], body)
+                if len(parts) == 5:
+                    return hub.put_bot(token, parts[4], body)
+            if path.startswith("/api/v2/bots/") and get:
+                parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "versions":
+                    return hub.bot_versions(token, parts[4])
+                bot_id = parts[4]
+                rows = [bot for bot in hub.bots(token)["bots"] if bot.get("bot_id") == bot_id]
+                if not rows:
+                    raise Problem(404, "bot not found")
+                return {"bot": rows[0]}
             if path.startswith("/api/v2/teams/"):
                 parts = path.split("/")
                 if len(parts) >= 6 and parts[5] == "assets":
@@ -627,7 +870,7 @@ def make_handler(hub):
             self.end_headers()
             self.wfile.write(raw)
 
-        do_GET = do_POST = respond
+        do_GET = do_POST = do_PUT = respond
 
     return Handler
 
