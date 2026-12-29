@@ -12,6 +12,8 @@ import fow
 from fow.remote import RemoteSyncClient, default_server_ca_file, default_server_url
 from fow.store import FowStore
 
+WINDOW_APP_USER_MODEL_ID = "FrameOurWork.Workbench.Calico"
+
 
 def asset_root():
     return Path(fow.__file__).parent / "web"
@@ -32,7 +34,7 @@ def bundled_icon() -> Path:
 def set_windows_app_user_model_id() -> None:
     if os.name == "nt":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "FrameOurWork.Workbench"
+            WINDOW_APP_USER_MODEL_ID
         )
 
 
