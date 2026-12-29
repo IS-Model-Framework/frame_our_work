@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import bots, regression, search, templates, workflow
 from ..adapters import cpu
+from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..executor import LocalExecutor
 from ..memory_refresh import (
@@ -408,6 +409,13 @@ class FowApi:
             with self.store.read():
                 if route == ["server", "session"]:
                     return 200, {"configured": False}
+                if route == ["server", "config"]:
+                    return 200, {
+                        "configured": False,
+                        "login_mode": "local",
+                        "server_url": DEFAULT_SERVER_URL,
+                        "ca_file": None,
+                    }
                 if route == ["health"]:
                     return 200, {
                         "ok": True,
