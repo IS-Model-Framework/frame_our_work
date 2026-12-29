@@ -50,13 +50,28 @@
     return `${agent} · ${model}${effort}`;
   }
 
-  function bmFormatRefresh(bot) {
-    if (!bot.memory_refresh_time) return "未开启";
-    const tz = bot.memory_refresh_timezone || "Asia/Shanghai";
-    if (bot.last_refreshed_at && bot.memory_refresh_status === "succeeded") {
-      return `每日 ${bot.memory_refresh_time} (${tz}) · 上次刷新 ${formatBotTimestamp(bot.last_refreshed_at)}`;
+  function bmRefreshInfo(bot) {
+    if (typeof window.botMemoryRefreshSummary === "function") {
+      return window.botMemoryRefreshSummary(bot);
     }
-    return `每日 ${bot.memory_refresh_time} (${tz}) · 刷新时间已保存，自动刷新未接通`;
+    if (!bot.memory_refresh_time) {
+      return { enabled: false, runtimeEnabled: false, state: "disabled", verified: false, text: "未开启" };
+    }
+    const tz = bot.memory_refresh_timezone || "Asia/Shanghai";
+    return {
+      enabled: true,
+      runtimeEnabled: false,
+      state: "unavailable",
+      verified: false,
+      text: `每日 ${bot.memory_refresh_time} (${tz}) · 刷新时间已保存，自动刷新未接通`,
+    };
+  }
+
+  function bmCanRefreshMemory(bot) {
+    if (typeof window.botCanTriggerMemoryRefresh === "function") {
+      return window.botCanTriggerMemoryRefresh(bot);
+    }
+    return false;
   }
 
   function bmCanEdit(bot) {
@@ -109,8 +124,13 @@
         memory_ref: b.memory_ref,
         memory_refresh_time: b.memory_refresh_time,
         memory_refresh_timezone: b.memory_refresh_timezone,
+        memory_refresh_enabled_runtime: b.memory_refresh_enabled_runtime,
         memory_refresh_status: b.memory_refresh_status ?? null,
         last_refreshed_at: b.last_refreshed_at ?? null,
+        next_refresh_at: b.next_refresh_at ?? null,
+        last_refresh_error: b.last_refresh_error ?? null,
+        last_refresh_entry_count: b.last_refresh_entry_count ?? null,
+        can_refresh_memory: b.can_refresh_memory,
         created_by: b.created_by,
         created_at: b.created_at,
         can_edit: b.can_edit,
@@ -341,6 +361,8 @@
     const failureText = bmFormatCountOrDash(bot.failure_count, " 次");
     const openText = bmFormatOpenItems(bot.open_items);
     const canEdit = bmCanEdit(bot);
+    const refresh = bmRefreshInfo(bot);
+    const canRefreshMemory = bmCanRefreshMemory(bot);
     const permBadge = canEdit
       ? `<span class="bot-perm-chip is-editable">${icon("edit")}可编辑</span>`
       : `<span class="bot-perm-chip is-readonly">只读</span>`;
@@ -370,7 +392,7 @@
       <dl class="bm-meta-dl">
         <div><dt>执行引擎</dt><dd><code>${esc(bmFormatEngine(bot))}</code></dd></div>
         <div><dt>会话状态</dt><dd>${esc(bmFormatSession(bot))}</dd></div>
-        <div><dt>记忆刷新</dt><dd>${esc(bmFormatRefresh(bot))}</dd></div>
+        <div><dt>记忆刷新</dt><dd class="bm-refresh-cell"><span class="bot-refresh-val ${refresh.enabled ? "is-set" : ""} is-${esc(refresh.state)}" data-bm-refresh-status="${esc(bot.bot_id)}" data-refresh-state="${esc(refresh.state)}">${esc(refresh.text)}</span>${canRefreshMemory ? `<button type="button" class="plain bm-refresh-trigger-btn" data-action="refresh-bot-memory-${esc(bot.bot_id)}" data-bot-refresh-memory="${esc(bot.bot_id)}">${icon("refresh")}立即刷新记忆</button>` : ""}</dd></div>
         <div><dt>当前 / 最近请求</dt><dd class="bm-req-cell">${reqContent}</dd></div>
         <div><dt>运行与失败统计</dt><dd>调用 <b>${invCount}</b> 次 · 活跃 <b>${activeCount}</b> · 失败 <b>${esc(failureText)}</b> · 待处理 <b>${esc(openText)}</b></dd></div>
         <div><dt>创建人</dt><dd>${esc(bmCreatorLabel(bot))}</dd></div>

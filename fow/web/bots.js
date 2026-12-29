@@ -244,27 +244,157 @@ function botCreatorLabel(view, rootBot = null) {
   return "未知";
 }
 
+function cleanBotText(val) {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim();
+  if (!s || s.toLowerCase() === "null" || s.toLowerCase() === "undefined") return null;
+  return s;
+}
+
 function botMemoryRefreshSummary(view) {
-  const refreshTime = view?.memory_refresh_time ?? view?.memoryRefreshTime ?? null;
-  if (!refreshTime) {
-    return { enabled: false, verified: false, text: "未开启" };
-  }
-  const tz = view?.memory_refresh_timezone ?? view?.memoryRefreshTimezone ?? defaultBotTimezone();
-  const lastAt = view?.last_refreshed_at ?? view?.lastRefreshedAt ?? null;
-  const status = view?.memory_refresh_status ?? view?.memoryRefreshStatus ?? null;
-  if (lastAt && (status === "succeeded" || status === "refreshed")) {
+  const refreshTime = cleanBotText(view?.memory_refresh_time ?? view?.memoryRefreshTime);
+  const rawStatus = cleanBotText(view?.memory_refresh_status ?? view?.memoryRefreshStatus);
+  const runtimeEnabled =
+    (view?.memory_refresh_enabled_runtime ?? view?.memoryRefreshEnabledRuntime) === true;
+  const tz = cleanBotText(view?.memory_refresh_timezone ?? view?.memoryRefreshTimezone) || defaultBotTimezone();
+  const lastAt = cleanBotText(view?.last_refreshed_at ?? view?.lastRefreshedAt);
+  const nextAt = cleanBotText(view?.next_refresh_at ?? view?.nextRefreshAt);
+  const lastErr = cleanBotText(view?.last_refresh_error ?? view?.lastRefreshError);
+  const rawCount = view?.last_refresh_entry_count ?? view?.lastRefreshEntryCount;
+  const entryCount =
+    rawCount !== null && rawCount !== undefined && rawCount !== "" && Number.isFinite(Number(rawCount))
+      ? Number(rawCount)
+      : null;
+
+  if (rawStatus === "disabled" || (!refreshTime && !rawStatus)) {
     return {
-      enabled: true,
-      verified: true,
-      text: `每日 ${refreshTime} (${tz}) · 上次刷新 ${formatBotTimestamp(lastAt)}`,
+      enabled: false,
+      runtimeEnabled,
+      state: "disabled",
+      verified: false,
+      text: "未开启",
     };
   }
+
+  if (refreshTime && (!runtimeEnabled || rawStatus === "unavailable")) {
+    return {
+      enabled: true,
+      runtimeEnabled: false,
+      state: "unavailable",
+      verified: false,
+      text: `每日 ${refreshTime} (${tz}) · 刷新时间已保存，自动刷新未接通`,
+    };
+  }
+
+  if (!runtimeEnabled || rawStatus === "unavailable") {
+    return {
+      enabled: false,
+      runtimeEnabled: false,
+      state: "unavailable",
+      verified: false,
+      text: "自动刷新未接通",
+    };
+  }
+
+  const schedulePrefix = refreshTime ? `每日 ${refreshTime} (${tz})` : "记忆自动刷新";
+  const lastPart = lastAt ? `上次成功：${formatBotTimestamp(lastAt)}` : null;
+  const nextPart = nextAt ? `下次刷新：${formatBotTimestamp(nextAt)}` : null;
+  const countPart = entryCount !== null ? `写入 ${entryCount} 条` : null;
+
+  if (rawStatus === "running") {
+    return {
+      enabled: true,
+      runtimeEnabled: true,
+      state: "running",
+      verified: Boolean(lastAt),
+      text: `${schedulePrefix} · 正在刷新记忆…`,
+    };
+  }
+
+  if (rawStatus === "succeeded") {
+    const parts = [`${schedulePrefix} · 自动刷新正常`];
+    if (lastPart) parts.push(lastPart);
+    if (countPart) parts.push(countPart);
+    if (nextPart) parts.push(nextPart);
+    return {
+      enabled: true,
+      runtimeEnabled: true,
+      state: "succeeded",
+      verified: Boolean(lastAt),
+      text: parts.join(" · "),
+    };
+  }
+
+  if (rawStatus === "failed") {
+    const parts = [`${schedulePrefix} · 上次刷新失败`];
+    if (lastErr) parts.push(lastErr);
+    if (lastPart) parts.push(lastPart);
+    if (nextPart) parts.push(nextPart);
+    return {
+      enabled: true,
+      runtimeEnabled: true,
+      state: "failed",
+      verified: Boolean(lastAt),
+      text: parts.join(" · "),
+    };
+  }
+
+  const parts = [`${schedulePrefix} · 已接入调度`];
+  if (nextPart) parts.push(nextPart);
+  if (lastPart) parts.push(lastPart);
+  if (countPart) parts.push(countPart);
   return {
     enabled: true,
-    verified: false,
-    text: `每日 ${refreshTime} (${tz}) · 刷新时间已保存，自动刷新未接通`,
+    runtimeEnabled: true,
+    state: "scheduled",
+    verified: Boolean(lastAt),
+    text: parts.join(" · "),
   };
 }
+window.botMemoryRefreshSummary = botMemoryRefreshSummary;
+
+function botCanTriggerMemoryRefresh(bot, snapshot = null) {
+  if (!bot) return false;
+  const latestVer = Number(bot.latest_version ?? bot.version ?? 1);
+  const activeVer = Number(snapshot?.version ?? bot.version ?? 1);
+  if (activeVer !== latestVer) return false;
+
+  const runtimeEnabled =
+    (snapshot && "memory_refresh_enabled_runtime" in snapshot
+      ? snapshot.memory_refresh_enabled_runtime
+      : bot.memory_refresh_enabled_runtime) === true;
+  const status = cleanBotText(
+    snapshot && "memory_refresh_status" in snapshot
+      ? snapshot.memory_refresh_status
+      : bot.memory_refresh_status,
+  );
+  if (!runtimeEnabled || status === "unavailable") return false;
+
+  const canRefresh =
+    snapshot && snapshot.can_refresh_memory != null
+      ? snapshot.can_refresh_memory
+      : bot.can_refresh_memory != null
+        ? bot.can_refresh_memory
+        : undefined;
+  if (canRefresh !== undefined) return canRefresh === true;
+
+  const canEdit =
+    snapshot && snapshot.can_edit != null
+      ? snapshot.can_edit
+      : snapshot && snapshot.canEdit != null
+        ? snapshot.canEdit
+        : bot.can_edit != null
+          ? bot.can_edit
+          : bot.canEdit != null
+            ? bot.canEdit
+            : undefined;
+  if (canEdit !== undefined) return canEdit === true;
+
+  const editable =
+    snapshot && snapshot.editable != null ? snapshot.editable : bot.editable;
+  return editable === true;
+}
+window.botCanTriggerMemoryRefresh = botCanTriggerMemoryRefresh;
 
 function renderBotAvatar(bot, size = 40, extraClass = "") {
   if (typeof window.botAvatarHtml === "function") {
@@ -425,6 +555,7 @@ function renderBotDrawer(bot) {
   const creator = botCreatorLabel(b, bot);
   const createdAtText = formatBotTimestamp(b.created_at ?? b.createdAt);
   const refresh = botMemoryRefreshSummary(b);
+  const canRefreshMemory = botCanTriggerMemoryRefresh(bot, snapshot);
 
   const editDisabledLabel =
     perm.reason === "historical"
@@ -512,8 +643,15 @@ function renderBotDrawer(bot) {
           </div>
           <div class="bot-kv">
             <span>每日刷新</span>
-            <span class="bot-refresh-val ${refresh.enabled ? "is-set" : ""}" data-bot-refresh-status>${icon("clock")}${esc(refresh.text)}</span>
+            <span class="bot-refresh-val ${refresh.enabled ? "is-set" : ""} is-${esc(refresh.state)}" data-bot-refresh-status data-refresh-state="${esc(refresh.state)}">${icon("clock")}${esc(refresh.text)}</span>
           </div>
+          ${
+            canRefreshMemory
+              ? `<div class="bot-refresh-actions">
+                  <button type="button" class="plain bot-refresh-trigger-btn" data-action="refresh-bot-memory-${esc(b.bot_id)}" data-bot-refresh-memory="${esc(b.bot_id)}">${icon("refresh")}立即刷新记忆</button>
+                </div>`
+              : ""
+          }
         </div>
       </div>
 
@@ -1054,8 +1192,48 @@ function openInviteBotToRunModal(botId) {
   );
 }
 
+async function triggerBotMemoryRefresh(botId, sourceEl = null) {
+  const all = normalizeBotList(ui.bots || []);
+  let bot = all.find((b) => b.bot_id === botId) || null;
+  let snapshot = null;
+  if (bot) {
+    snapshot = getActiveBotView(bot).snapshot;
+  } else if (Array.isArray(ui.botActivity?.bots)) {
+    bot = ui.botActivity.bots.find((b) => b.bot_id === botId) || null;
+  }
+  if (!bot || !botCanTriggerMemoryRefresh(bot, snapshot)) {
+    throw new Error("当前 Bot 未接通自动刷新或无权限触发记忆刷新。");
+  }
+  if (sourceEl) {
+    sourceEl.textContent = "刷新中…";
+  }
+  try {
+    await api(`/bots/${encodeURIComponent(botId)}/memory/refresh`, {});
+  } catch (err) {
+    if (err.status === 403) {
+      throw Object.assign(new Error("无权限触发记忆刷新"), { status: 403 });
+    }
+    if (err.status === 409) {
+      throw Object.assign(new Error("记忆正在刷新中，请稍候"), { status: 409 });
+    }
+    if (err.status === 501 || err.status === 503) {
+      throw Object.assign(new Error("自动刷新服务暂不可用"), { status: err.status });
+    }
+    throw err;
+  }
+  // Strictly re-query server-persisted state; never fabricate last_refreshed_at client-side.
+  await loadBotsData();
+  render();
+  $("#notice").textContent = `已同步 ${bot.name || botId} 的最新记忆刷新回执。`;
+}
+window.triggerBotMemoryRefresh = triggerBotMemoryRefresh;
+
 async function handleBotLibraryAction(el) {
   const d = el.dataset;
+  if (d.botRefreshMemory) {
+    await triggerBotMemoryRefresh(d.botRefreshMemory, el);
+    return true;
+  }
   if (d.botEdit) {
     openEditBotModal(d.botEdit);
     return true;
@@ -1146,10 +1324,38 @@ async function loadBotsData() {
         memory_ref: item.memory_ref ?? full.memory_ref,
         memory_refresh_time: item.memory_refresh_time ?? full.memory_refresh_time,
         memory_refresh_timezone: item.memory_refresh_timezone ?? full.memory_refresh_timezone,
+        memory_refresh_enabled_runtime:
+          item.memory_refresh_enabled_runtime !== undefined
+            ? item.memory_refresh_enabled_runtime
+            : full.memory_refresh_enabled_runtime,
+        memory_refresh_status:
+          item.memory_refresh_status !== undefined
+            ? item.memory_refresh_status
+            : full.memory_refresh_status,
+        last_refreshed_at:
+          item.last_refreshed_at !== undefined
+            ? item.last_refreshed_at
+            : full.last_refreshed_at,
+        next_refresh_at:
+          item.next_refresh_at !== undefined
+            ? item.next_refresh_at
+            : full.next_refresh_at,
+        last_refresh_error:
+          item.last_refresh_error !== undefined
+            ? item.last_refresh_error
+            : full.last_refresh_error,
+        last_refresh_entry_count:
+          item.last_refresh_entry_count !== undefined
+            ? item.last_refresh_entry_count
+            : full.last_refresh_entry_count,
+        can_refresh_memory:
+          item.can_refresh_memory != null
+            ? item.can_refresh_memory
+            : full.can_refresh_memory,
         created_by: item.created_by ?? full.created_by,
         created_at: item.created_at ?? full.created_at,
-        can_edit: item.can_edit !== undefined ? item.can_edit : full.can_edit,
-        editable: item.editable !== undefined ? item.editable : full.editable,
+        can_edit: item.can_edit != null ? item.can_edit : full.can_edit,
+        editable: item.editable != null ? item.editable : full.editable,
         source: item.source ?? full.source,
       };
     });

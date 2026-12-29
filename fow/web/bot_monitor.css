@@ -263,6 +263,8 @@ dialog:has(#bot-editor-form) {
   gap: 5px;
   font-size: 12px;
   color: var(--muted);
+  line-height: 1.45;
+  flex-wrap: wrap;
 }
 
 .bot-refresh-val.is-set {
@@ -270,9 +272,62 @@ dialog:has(#bot-editor-form) {
   font-weight: 600;
 }
 
+.bot-refresh-val.is-succeeded {
+  color: var(--ok-fg);
+  font-weight: 600;
+}
+
+.bot-refresh-val.is-running {
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.bot-refresh-val.is-failed {
+  color: var(--err-fg);
+  font-weight: 600;
+}
+
+.bot-refresh-val.is-scheduled {
+  color: var(--info-fg);
+  font-weight: 600;
+}
+
+.bot-refresh-val.is-unavailable {
+  color: var(--warn-fg);
+  font-weight: 600;
+}
+
 .bot-refresh-val .icon {
   width: 13px;
   height: 13px;
+  flex: none;
+}
+
+.bot-refresh-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.bot-refresh-trigger-btn,
+.bm-refresh-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.bm-refresh-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
 }
 
 /* Bot Editor Modal — 20-Avatar Picker, Memory Schedule & Skills Editor */
