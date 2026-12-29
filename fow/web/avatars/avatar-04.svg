@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小企鹅">
+  <rect width="64" height="64" rx="18" fill="#DCEFFA"/>
+  <ellipse cx="32" cy="36" rx="20" ry="21" fill="#3D4C63" stroke="#34383C" stroke-width="2.4"/>
+  <path d="M17 34C17 24 24 22 32 26C40 22 47 24 47 34C47 46 41 54 32 54C23 54 17 46 17 34Z" fill="#FFFFFF"/>
+  <circle cx="23.5" cy="33" r="3" fill="#34383C"/>
+  <circle cx="40.5" cy="33" r="3" fill="#34383C"/>
+  <circle cx="22.6" cy="31.9" r="1" fill="#FFF"/>
+  <circle cx="39.6" cy="31.9" r="1" fill="#FFF"/>
+  <ellipse cx="19.5" cy="38" rx="3.2" ry="1.8" fill="#F9B5B5"/>
+  <ellipse cx="44.5" cy="38" rx="3.2" ry="1.8" fill="#F9B5B5"/>
+  <path d="M27.5 37.2Q32 34.5 36.5 37.2Q32 43.2 27.5 37.2Z" fill="#F7A73B" stroke="#34383C" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M18 46Q32 50 46 46L44 51Q32 54.5 20 51Z" fill="#E35D6A" stroke="#34383C" stroke-width="2" stroke-linejoin="round"/>
+</svg>

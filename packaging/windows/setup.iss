@@ -1,6 +1,6 @@
-#define Version "0.11.0"
+#define Version "0.11.0-local-20261229-a878ba05"
 [Setup]
-AppId=FrameOurWork.Workbench
+AppId=FrameOurWork.Workbench.Calico
 AppName=Frame-Our-Work
 AppVersion={#Version}
 DefaultDirName={localappdata}\Programs\FrameOurWork
@@ -20,7 +20,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"
 [Files]
 Source: "..\dist\windows\{#Version}\frame-our-work.exe"; DestDir: "{app}"
 [Icons]
-Name: "{group}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench"
-Name: "{userdesktop}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench"; Tasks: desktopicon
+Name: "{group}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench.Calico"
+Name: "{userdesktop}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench.Calico"; Tasks: desktopicon
 [Run]
 Filename: "{app}\frame-our-work.exe"; Description: "Launch Frame-Our-Work"; Flags: nowait postinstall skipifsilent

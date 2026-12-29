@@ -28,7 +28,7 @@ py-modules = ["fow_app"]
 include = ["fow*"]
 
 [tool.setuptools.package-data]
-fow = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "web/*.ico", "packed/*.json", "packed/*.py", "packed/*.sh"]
+fow = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "web/avatars/*.svg", "web/*.ico", "packed/*.json", "packed/*.py", "packed/*.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

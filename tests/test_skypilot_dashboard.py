@@ -48,15 +48,17 @@ def test_dashboard_endpoint_requires_session_and_returns_only_safe_config(tmp_pa
     from server import fow_server as server
 
     h, tokens = hub(tmp_path)
-    h.cfg["FOW_SKYPILOT_DASHBOARD_URL"] = "https://sky.example.test/tpu"
+    h.cfg["FOW_SKYPILOT_TEAMS_JSON"] = json.dumps(
+        {"corp:infra": {"enabled": True, "url": "https://sky.example.test/tpu"}}
+    )
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(h))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
-        def request(token=None):
+        def request(token=None, path="/api/v1/skypilot/dashboard"):
             conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
             try:
                 headers = {"Authorization": "Bearer " + token} if token else {}
-                conn.request("GET", "/api/v1/skypilot/dashboard", headers=headers)
+                conn.request("GET", path, headers=headers)
                 response = conn.getresponse()
                 return response.status, json.load(response)
             finally:
@@ -73,7 +75,9 @@ def test_dashboard_endpoint_requires_session_and_returns_only_safe_config(tmp_pa
                 "readOnly": True,
             },
         )
-        h.cfg["FOW_SKYPILOT_DASHBOARD_URL"] = "https://user:pw@sky.example.test/?token=secret"
+        h.cfg["FOW_SKYPILOT_TEAMS_JSON"] = json.dumps(
+            {"corp:infra": {"enabled": True, "url": "https://user:pw@sky.example.test/?token=secret"}}
+        )
         assert request(tokens["uid-a"]) == (200, {"configured": False, "reason": "invalid"})
     finally:
         httpd.shutdown()
@@ -87,7 +91,9 @@ def test_dashboard_endpoint_requires_execute_permission(tmp_path):
     from server import fow_server as server
 
     h, tokens = hub(tmp_path)
-    h.cfg["FOW_SKYPILOT_DASHBOARD_URL"] = "https://sky.example.test/tpu"
+    h.cfg["FOW_SKYPILOT_TEAMS_JSON"] = json.dumps(
+        {"corp:infra": {"enabled": True, "url": "https://sky.example.test/tpu"}}
+    )
     h.members["uid-r"]["permissions"] = ["read", "download"]
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(h))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -105,6 +111,49 @@ def test_dashboard_endpoint_requires_execute_permission(tmp_path):
         assert request(tokens["uid-r"]) == (403, {"error": "褰撳墠鎴愬憳娌℃湁 SkyPilot 鍏ュ彛鏉冮檺"})
         del h.members["uid-a"]
         assert request(tokens["uid-a"])[0] == 403
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        h.db.close()
+
+
+def test_dashboard_uses_corp_team_binding_without_global_or_http_fallback(tmp_path):
+    from http.server import ThreadingHTTPServer
+
+    from server import fow_server as server
+
+    h, tokens = hub(tmp_path)
+    h.cfg.update(
+        FOW_SKYPILOT_DASHBOARD_URL="https://global.example.test/should-not-be-used",
+        FOW_SKYPILOT_TEAMS_JSON=json.dumps(
+            {
+                "corp:infra": {"enabled": True, "url": "https://infra.example.test/login"},
+                "corp:disabled": {"enabled": False, "url": "https://disabled.example.test"},
+            }
+        ),
+    )
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(h))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        def request(token, path="/api/v1/skypilot/dashboard"):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+            try:
+                conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+                response = conn.getresponse()
+                return response.status, json.load(response)
+            finally:
+                conn.close()
+
+        assert request(tokens["uid-a"])[1]["url"] == "https://infra.example.test/login"
+        assert request(tokens["uid-a"], "/api/v1/skypilot/dashboard?teamId=other")[0] == 403
+        h.cfg["FOW_SKYPILOT_TEAMS_JSON"] = json.dumps(
+            {"corp:other": {"enabled": True, "url": "https://other.example.test"}}
+        )
+        assert request(tokens["uid-a"])[1] == {"configured": False, "reason": "missing"}
+        h.cfg["FOW_SKYPILOT_TEAMS_JSON"] = json.dumps(
+            {"corp:infra": {"enabled": True, "url": "http://infra.example.test"}}
+        )
+        assert request(tokens["uid-a"])[1] == {"configured": False, "reason": "invalid"}
     finally:
         httpd.shutdown()
         httpd.server_close()

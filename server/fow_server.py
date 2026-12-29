@@ -3,18 +3,27 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import ssl
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fow.domain import canonical_json, utc_now
+from fow.domain import BotDefinition, canonical_json, utc_now
+from fow.memory_refresh import MemoryRefreshScheduler, SQLiteRefreshLedger
 from fow.sharing import validate
+from server.memory_refresh_hub import (
+    HubMemoryRefreshService,
+    HubMemoryRefreshStore,
+    next_refresh_at,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"
@@ -22,10 +31,36 @@ CALLBACK = "/api/v1/auth/dingtalk/callback"
 LOGIN = "https://login.dingtalk.com/oauth2/auth"
 API = "https://api.dingtalk.com/v1.0"
 
+VALID_PERMISSIONS = frozenset({"read", "execute", "edit", "publish", "accept", "download", "admin"})
+BOT_SERVER_FIELDS = frozenset(
+    {
+        "owner", "owner_id", "ownerId", "created_by", "createdBy",
+        "created_at", "createdAt", "author", "can_edit", "canEdit", "editable",
+    }
+)
+BOT_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{1,48}\Z")
+AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
+CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 
-def skypilot_dashboard_config(cfg):
-    """Return a safe, read-only dashboard link from deployment configuration."""
-    raw = str(cfg.get("FOW_SKYPILOT_DASHBOARD_URL", "")).strip()
+
+def skypilot_dashboard_config(cfg, principal=None):
+    """Return a safe dashboard link only for an explicitly bound team."""
+    if not principal:
+        return {"configured": False, "reason": "missing_team_binding"}
+    raw_map = cfg.get("FOW_SKYPILOT_TEAMS_JSON", "")
+    try:
+        mapping = raw_map if isinstance(raw_map, dict) else json.loads(raw_map or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {"configured": False, "reason": "invalid"}
+    if not isinstance(mapping, dict):
+        return {"configured": False, "reason": "invalid"}
+    team_key = f"{principal['corpId']}:{principal['teamId']}"
+    binding = mapping.get(team_key)
+    if not isinstance(binding, dict):
+        return {"configured": False, "reason": "missing"}
+    if binding.get("enabled") is not True:
+        return {"configured": False, "reason": "disabled"}
+    raw = str(binding.get("url", "")).strip()
     if not raw:
         return {"configured": False, "reason": "missing"}
     parsed = urlsplit(raw)
@@ -35,7 +70,7 @@ def skypilot_dashboard_config(cfg):
     except ValueError:
         return {"configured": False, "reason": "invalid"}
     if (
-        parsed.scheme not in ("http", "https")
+        parsed.scheme != "https"
         or not host
         or parsed.username
         or parsed.password
@@ -93,13 +128,21 @@ class Hub:
         "publisher": frozenset({"read", "execute", "edit", "publish", "accept", "download"}),
     }
 
-    def __init__(self, path, cfg, members):
+    def __init__(self, path, cfg, members, *, clock=None, scan_interval=None, memory_root=None):
         self.cfg = cfg
         self.corp = cfg.get("DINGTALK_CORP_ID", "")
         self.members = members
         self.changed = threading.Condition()
+        self.bot_lock = threading.Lock()
         self.pending = {}
         self.sessions = {}
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.scan_interval = float(scan_interval if scan_interval is not None else cfg.get("FOW_MEMORY_REFRESH_SCAN_SECONDS", 30))
+        if self.scan_interval <= 0:
+            raise ValueError("scan_interval must be positive")
+        self._refresh_stop = threading.Event()
+        self._refresh_thread = None
+        self._closed = False
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""PRAGMA journal_mode=WAL;
@@ -119,7 +162,17 @@ class Hub:
         CREATE TABLE IF NOT EXISTS run_runs(
          corp TEXT, team TEXT, run_id TEXT, content TEXT, updated TEXT,
          PRIMARY KEY(corp,team,run_id));
+        CREATE TABLE IF NOT EXISTS bots(
+         corp TEXT, team TEXT, bot_id TEXT, version INTEGER, owner TEXT, author TEXT,
+         editors TEXT NOT NULL DEFAULT '[]', content TEXT, created_at TEXT,
+         PRIMARY KEY(corp,team,bot_id,version));
         """)
+        db_path = Path(path) if str(path) != ":memory:" else ROOT / "data"
+        self.memory_refresh_store = HubMemoryRefreshStore(
+            self.db,
+            memory_root or cfg.get("FOW_MEMORY_ROOT") or db_path.parent / "memory",
+        )
+        self.memory_refresh_ledger = SQLiteRefreshLedger(self.db)
 
     def ready(self):
         uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
@@ -137,26 +190,38 @@ class Hub:
 
     def member(self, uid):
         entry = self.members.get(uid)
+        team = entry.get("teamId", entry.get("team")) if entry else None
         if (
             not uid
             or not entry
-            or not entry.get("team")
+            or not isinstance(team, str)
+            or not team.strip()
             or not entry.get("handle")
             or entry.get("corpId") != self.corp
             or entry.get("role") not in ("reader", "author", "publisher")
         ):
             raise Problem(403, "不在试点名单或账号已停用")
+        if "permissions" in entry:
+            permissions = entry["permissions"]
+            if not isinstance(permissions, list) or any(
+                not isinstance(item, str) or item not in VALID_PERMISSIONS for item in permissions
+            ):
+                raise Problem(403, "账号权限配置无效")
+        else:
+            permissions = self.DEFAULT_PERMISSIONS[entry["role"]]
         return {
             "member": key(self.corp + "\0" + uid),
-            "team": entry["team"],
+            "corpId": self.corp,
+            "teamId": team,
+            "team": team,
             "role": entry["role"],
             "handle": entry["handle"],
-            "permissions": sorted(set(entry.get("permissions") or self.DEFAULT_PERMISSIONS[entry["role"]])),
+            "permissions": sorted(set(permissions)),
         }
 
     @classmethod
     def can(cls, principal, action):
-        return action in set(principal.get("permissions") or cls.DEFAULT_PERMISSIONS[principal["role"]])
+        return action in set(principal.get("permissions", ()))
 
     def principal(self, token):
         uid, until = self.sessions.get(key(token), ("", 0))
@@ -331,6 +396,469 @@ class Hub:
         if asset_id:
             result = [row for row in result if row.get("id") == asset_id]
         return result
+
+    @staticmethod
+    def _validate_bot_fields(data):
+        avatar = data.get("avatar", "avatar-01")
+        if not isinstance(avatar, str) or not AVATAR_ID.fullmatch(avatar):
+            raise ValueError("avatar must be avatar-01 through avatar-20")
+        refresh = data.get("memory_refresh_time")
+        if refresh is not None and (
+            not isinstance(refresh, str) or not CLOCK_TIME.fullmatch(refresh)
+        ):
+            raise ValueError("memory_refresh_time must use HH:MM")
+        timezone_name = data.get("memory_refresh_timezone")
+        if timezone_name is not None:
+            if not isinstance(timezone_name, str) or not timezone_name.strip():
+                raise ValueError("memory_refresh_timezone must be an IANA timezone")
+            try:
+                ZoneInfo(timezone_name)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError("memory_refresh_timezone must be an IANA timezone") from exc
+        if refresh is not None and timezone_name is None:
+            raise ValueError("memory_refresh_timezone is required")
+        editors = data.get("editors", data.get("editorIds", []))
+        if not isinstance(editors, list) or any(
+            not isinstance(editor, str) or not editor.strip() for editor in editors
+        ):
+            raise ValueError("editors must be a list of member ids")
+        if len(set(editors)) != len(editors):
+            raise ValueError("editors must not contain duplicates")
+
+    def _team_member_ids(self, team):
+        return {
+            key(self.corp + "\0" + uid)
+            for uid, entry in self.members.items()
+            if entry.get("corpId") == self.corp
+            and entry.get("teamId", entry.get("team")) == team
+            and entry.get("handle")
+            and entry.get("role") in ("reader", "author", "publisher")
+        }
+
+    def _bot_editors(self, row):
+        try:
+            editors = json.loads(row["editors"] or "[]")
+        except (TypeError, ValueError):
+            raise Problem(500, "stored bot editor metadata is invalid")
+        if not isinstance(editors, list):
+            raise Problem(500, "stored bot editor metadata is invalid")
+        return editors
+
+    def _bot_can_edit(self, principal, row):
+        return principal["member"] == row["owner"] or principal["member"] in self._bot_editors(row)
+
+    def bots(self, token):
+        principal = self.principal(token)
+        if not self.can(principal, "read"):
+            raise Problem(403, "current account cannot read bots")
+        rows = self.db.execute(
+            """
+            SELECT b.* FROM bots b
+            JOIN (
+                SELECT bot_id, MAX(version) AS version
+                FROM bots WHERE corp=? AND team=? GROUP BY bot_id
+            ) latest ON latest.bot_id=b.bot_id AND latest.version=b.version
+            WHERE b.corp=? AND b.team=? ORDER BY b.bot_id
+            """,
+            (self.corp, principal["team"], self.corp, principal["team"]),
+        ).fetchall()
+        result = []
+        for row in rows:
+            bot = json.loads(row["content"])
+            if bot.get("visibility") == "private" and not self._bot_can_edit(principal, row):
+                continue
+            editable = self._bot_can_edit(principal, row)
+            bot.update(
+                created_by=row["owner"],
+                owner=row["owner"],
+                author=row["author"],
+                editors=self._bot_editors(row),
+                editorIds=self._bot_editors(row),
+                can_edit=editable,
+                editable=editable,
+            )
+            bot.update(self._refresh_projection(principal, bot))
+            result.append(bot)
+        return {"bots": result}
+
+    def bot_versions(self, token, bot_id):
+        principal = self.principal(token)
+        if not self.can(principal, "read"):
+            raise Problem(403, "current account cannot read bots")
+        rows = self.db.execute(
+            "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version",
+            (self.corp, principal["team"], bot_id),
+        ).fetchall()
+        if not rows:
+            raise Problem(404, "bot not found")
+        if any(json.loads(row["content"]).get("visibility") == "private" and not self._bot_can_edit(principal, row) for row in rows):
+            raise Problem(404, "bot not found")
+        versions = []
+        for row in rows:
+            bot = json.loads(row["content"])
+            bot.update(
+                owner=row["owner"],
+                created_by=row["owner"],
+                author=row["author"],
+                editors=self._bot_editors(row),
+                editorIds=self._bot_editors(row),
+                can_edit=self._bot_can_edit(principal, row),
+                editable=self._bot_can_edit(principal, row),
+            )
+            versions.append(bot)
+        return {"botId": bot_id, "versions": versions}
+
+    def put_bot(self, token, bot_id, data, base_version=None):
+        principal = self.principal(token)
+        if not isinstance(data, dict):
+            raise ValueError
+        if BOT_SERVER_FIELDS.intersection(data):
+            raise ValueError("ownership and edit metadata are server-managed")
+        if bot_id is not None:
+            if not isinstance(bot_id, str):
+                raise ValueError("invalid bot id")
+            bot_id = bot_id.strip()
+        else:
+            raw_bot_id = data.get("bot_id") if data.get("bot_id") is not None else data.get("botId")
+            if raw_bot_id is None or (isinstance(raw_bot_id, str) and not raw_bot_id.strip()):
+                raw_name = data.get("name")
+                name_str = raw_name if isinstance(raw_name, str) else ""
+                slug = re.sub(r"[^a-z0-9]+", "-", name_str.lower()).strip("-")[:24]
+                bot_id = f"bot-{slug or 'custom'}-{secrets.token_hex(3)}"
+            elif isinstance(raw_bot_id, str):
+                bot_id = raw_bot_id.strip()
+            else:
+                raise ValueError("invalid bot id")
+        if not BOT_ID.fullmatch(bot_id):
+            raise ValueError("invalid bot id")
+        requested_editors = data.get("editors", data.get("editorIds", []))
+        if not isinstance(requested_editors, list):
+            raise ValueError("editors must be a list of member ids")
+        with self.bot_lock, self.db:
+            latest = self.db.execute(
+                "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+                (self.corp, principal["team"], bot_id),
+            ).fetchone()
+            if latest:
+                if not self._bot_can_edit(principal, latest):
+                    raise Problem(403, "bot is not editable by this account")
+                try:
+                    requested = int(
+                        base_version
+                        if base_version is not None
+                        else data.get("base_version", data.get("baseVersion"))
+                    )
+                except (TypeError, ValueError):
+                    raise ValueError("base_version is required") from None
+                if requested != int(latest["version"]):
+                    raise Problem(409, "bot base version is stale")
+                current = json.loads(latest["content"])
+                version = int(latest["version"]) + 1
+                owner = latest["owner"]
+                editors = requested_editors if "editors" in data or "editorIds" in data else self._bot_editors(latest)
+            else:
+                if not self.can(principal, "edit"):
+                    raise Problem(403, "current account cannot create bots")
+                other_team = self.db.execute(
+                    "SELECT 1 FROM bots WHERE corp=? AND bot_id=? AND team<>? LIMIT 1",
+                    (self.corp, bot_id, principal["team"]),
+                ).fetchone()
+                if other_team:
+                    raise Problem(403, "bot belongs to another team")
+                current = {}
+                version = 1
+                owner = principal["member"]
+                editors = requested_editors
+            if not isinstance(editors, list) or any(
+                not isinstance(editor, str) or not editor.strip() for editor in editors
+            ):
+                raise ValueError("editors must be a list of member ids")
+            if len(set(editors)) != len(editors):
+                raise ValueError("editors must not contain duplicates")
+            if any(editor not in self._team_member_ids(principal["team"]) for editor in editors):
+                raise Problem(403, "bot editor must belong to the current team")
+            if latest and ("editors" in data or "editorIds" in data) and principal["member"] != owner:
+                raise Problem(403, "only the bot owner can change editors")
+            merged = dict(current)
+            merged.update(data)
+            merged.pop("base_version", None)
+            merged.pop("baseVersion", None)
+            merged.pop("editors", None)
+            merged.pop("editorIds", None)
+            merged.pop("botId", None)
+            if any(k in data for k in ("avatar", "avatar_id", "avatarId")):
+                raw_avatar = None
+                for key_name in ("avatar", "avatar_id", "avatarId"):
+                    if key_name not in data:
+                        continue
+                    candidate = data[key_name]
+                    if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+                        continue
+                    raw_avatar = candidate
+                    break
+                if raw_avatar is None:
+                    merged["avatar"] = current.get("avatar") or "avatar-01"
+                elif isinstance(raw_avatar, str):
+                    merged["avatar"] = raw_avatar.strip()
+                else:
+                    merged["avatar"] = raw_avatar
+            elif not merged.get("avatar"):
+                merged["avatar"] = "avatar-01"
+            merged.pop("avatarId", None)
+            merged.pop("avatar_id", None)
+            if "memory_ref" not in data and "memoryRef" in data:
+                merged["memory_ref"] = data["memoryRef"]
+            merged.pop("memoryRef", None)
+            if "memory_refresh_time" not in data and "memoryRefreshTime" in data:
+                merged["memory_refresh_time"] = data["memoryRefreshTime"]
+            merged.pop("memoryRefreshTime", None)
+            if "memory_refresh_timezone" not in data and "memoryRefreshTimezone" in data:
+                merged["memory_refresh_timezone"] = data["memoryRefreshTimezone"]
+            merged.pop("memoryRefreshTimezone", None)
+            merged["bot_id"] = bot_id
+            merged["version"] = version
+            merged["created_by"] = owner
+            merged["author"] = principal["member"]
+            merged["created_at"] = utc_now()
+            self._validate_bot_fields(dict(merged, editors=editors))
+            self.db.execute(
+                "INSERT INTO bots(corp,team,bot_id,version,owner,author,editors,content,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    self.corp, principal["team"], bot_id, version, owner, principal["member"],
+                    canonical_json(editors), canonical_json(merged), merged["created_at"],
+                ),
+            )
+        merged.update(
+            owner=owner, created_by=owner, author=principal["member"],
+            editors=editors, editorIds=editors, can_edit=True, editable=True,
+        )
+        return {"bot": merged}
+
+    def bot_activity(self, token):
+        rows = self.bots(token)["bots"]
+        for bot in rows:
+            bot.update(status="idle", active_run_count=0, invocation_count=0, active_runs=[])
+        return {"generated_at": utc_now(), "bots": rows}
+
+    def _latest_bot_row(self, principal, bot_id):
+        row = self.db.execute(
+            "SELECT * FROM bots WHERE corp=? AND team=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+            (self.corp, principal["team"], bot_id),
+        ).fetchone()
+        if not row:
+            raise Problem(404, "bot not found")
+        return row
+
+    @staticmethod
+    def _bot_definition_from_stored(bot):
+        normalized = dict(bot)
+        if normalized.get("runtime") is None:
+            normalized["runtime"] = {}
+        if (
+            normalized.get("execution_mode", "agent") != "code_only"
+            and not normalized.get("agent")
+            and isinstance(normalized.get("runtime"), dict)
+            and normalized["runtime"].get("agent")
+        ):
+            normalized["agent"] = normalized["runtime"]["agent"]
+        return BotDefinition.from_server_dict(normalized)
+
+    def _refresh_projection(self, principal, bot):
+        try:
+            definition = self._bot_definition_from_stored(bot)
+        except (TypeError, ValueError):
+            return {
+                "memory_refresh_enabled_runtime": False,
+                "memory_refresh_status": "unavailable",
+                "last_refreshed_at": None,
+                "next_refresh_at": None,
+                "last_refresh_error": "invalid bot refresh configuration",
+                "last_refresh_entry_count": 0,
+            }
+        runtime_enabled = bool(definition.memory_refresh_enabled and definition.memory_ref)
+        receipt = self.memory_refresh_store.latest_receipt(
+            corp=self.corp, team=principal["team"], bot_id=definition.bot_id
+        )
+        if not runtime_enabled:
+            status = "disabled" if not definition.memory_refresh_enabled else "unavailable"
+        elif receipt and receipt["status"] in {"running", "failed", "unavailable", "succeeded"}:
+            status = receipt["status"]
+        else:
+            status = "scheduled"
+        next_at = next_refresh_at(definition, self.clock()) if runtime_enabled else None
+        return {
+            "memory_refresh_enabled_runtime": runtime_enabled,
+            "memory_refresh_status": status,
+            "last_refreshed_at": receipt.get("last_refreshed_at") if receipt else None,
+            "next_refresh_at": next_at.isoformat() if next_at else None,
+            "last_refresh_error": receipt.get("last_refresh_error") if receipt else None,
+            "last_refresh_entry_count": receipt.get("last_refresh_entry_count", 0) if receipt else 0,
+        }
+
+    def record_memory_material(self, token, team_id, body):
+        principal = self.principal(token)
+        if team_id != principal["team"]:
+            raise Problem(404, "team not found")
+        if not self.can(principal, "edit"):
+            raise Problem(403, "current account cannot record memory material")
+        if not isinstance(body, dict):
+            raise ValueError
+        try:
+            return self.memory_refresh_store.add_material(
+                corp=self.corp, team=principal["team"],
+                material_id=str(body["materialId"]), version=int(body["version"]),
+                memory_ref=str(body["memoryRef"]), content=body["content"],
+                source_member=principal["member"], retired=bool(body.get("retired", False)),
+            )
+        except KeyError as exc:
+            raise ValueError(str(exc)) from None
+
+    def authorize_memory_material(self, token, bot_id, body):
+        principal = self.principal(token)
+        if not self.can(principal, "accept"):
+            raise Problem(403, "current account cannot authorize memory material")
+        if not isinstance(body, dict):
+            raise ValueError
+        row = self._latest_bot_row(principal, bot_id)
+        bot = json.loads(row["content"])
+        memory_ref = bot.get("memoryRef", bot.get("memory_ref"))
+        if not memory_ref:
+            raise Problem(409, "bot memory_ref is not configured")
+        try:
+            material_id = str(body["materialId"])
+            material_version = int(body["version"])
+            approval_id = "approval_" + secrets.token_urlsafe(18)
+            return self.memory_refresh_store.authorize(
+                corp=self.corp, team=principal["team"], bot_id=bot_id,
+                memory_ref=memory_ref, material_id=material_id,
+                material_version=material_version, approval_id=approval_id,
+                approved_by=principal["member"], expires_at=body.get("expiresAt"),
+            )
+        except KeyError:
+            raise Problem(404, "memory material not found or retired") from None
+
+    def refresh_bot(self, token, bot_id, *, manual=False):
+        principal = self.principal(token)
+        if not self.can(principal, "execute"):
+            raise Problem(403, "current account cannot trigger memory refresh")
+        row = self._latest_bot_row(principal, bot_id)
+        bot = json.loads(row["content"])
+        return self._run_bot_refresh(principal["team"], bot, manual=manual)
+
+    def _run_bot_refresh(self, team, bot_data, *, manual=False):
+        definition = self._bot_definition_from_stored(bot_data)
+        scope = f"{self.corp}:{team}"
+        service = HubMemoryRefreshService(
+            self.memory_refresh_store, corp=self.corp, team=team, clock=self.clock
+        )
+        scheduler = MemoryRefreshScheduler(
+            service, self.memory_refresh_ledger, clock=self.clock, scope=scope
+        )
+        now = self.clock()
+        if manual and hasattr(scheduler, "run_manual"):
+            result = scheduler.run_manual(definition, now=now)
+        elif manual:
+            due = next_refresh_at(definition, now)
+            if due is None:
+                result = scheduler.run_once(definition, now=now)
+            else:
+                result = scheduler.run_once(definition, now=due)
+        else:
+            result = scheduler.run_once(definition, now=now)
+        local_date = result.local_date or now.date().isoformat()
+        refresh_key = f"{scope}:{definition.bot_id}:{local_date}"
+        execution = result.execution
+        details = dict(execution.details) if execution else {}
+        if result.status == "refreshed":
+            status, error = "succeeded", None
+        elif result.status in {"disabled", "not_due", "skipped_duplicate"}:
+            status, error = "scheduled", None
+        elif result.status == "unavailable":
+            status, error = "unavailable", result.reason
+        else:
+            status, error = "failed", result.reason or details.get("error") or "refresh failed"
+        when = now.isoformat() if status == "succeeded" else None
+        previous = self.memory_refresh_store.receipt(refresh_key)
+        if result.status == "skipped_duplicate" and previous and previous["status"] == "succeeded":
+            return {
+                "status": "succeeded",
+                "botId": definition.bot_id,
+                "version": definition.version,
+                "refreshKey": refresh_key,
+                "last_refreshed_at": previous.get("last_refreshed_at"),
+                "next_refresh_at": previous.get("next_refresh_at"),
+                "last_refresh_error": None,
+                "last_refresh_entry_count": previous.get("last_refresh_entry_count", 0),
+            }
+        self.memory_refresh_store.record_receipt(
+            refresh_key=refresh_key, corp=self.corp, team=team, bot_id=definition.bot_id,
+            status=status, scheduled_for=result.scheduled_for,
+            last_refreshed_at=when, next_refresh_at=(next_refresh_at(definition, now) or now).isoformat(),
+            error=error, entry_count=details.get("count", 0), details=details,
+        )
+        return {
+            "status": status,
+            "botId": definition.bot_id,
+            "version": definition.version,
+            "refreshKey": refresh_key,
+            "last_refreshed_at": when,
+            "next_refresh_at": (next_refresh_at(definition, now) or now).isoformat(),
+            "last_refresh_error": error,
+            "last_refresh_entry_count": details.get("count", 0),
+        }
+
+    def refresh_tick(self):
+        rows = self.db.execute(
+            "SELECT b.* FROM bots b JOIN (SELECT corp,team,bot_id,MAX(version) version FROM bots GROUP BY corp,team,bot_id) latest ON latest.corp=b.corp AND latest.team=b.team AND latest.bot_id=b.bot_id AND latest.version=b.version WHERE b.corp=?",
+            (self.corp,),
+        ).fetchall()
+        for row in rows:
+            try:
+                self._run_bot_refresh(row["team"], json.loads(row["content"]))
+            except Exception as exc:
+                now = self.clock()
+                self.memory_refresh_store.record_receipt(
+                    refresh_key=f"{self.corp}:{row['team']}:{row['bot_id']}:{now.date().isoformat()}",
+                    corp=self.corp, team=row["team"], bot_id=row["bot_id"], status="failed",
+                    error=str(exc), entry_count=0, next_refresh_at=now.isoformat(),
+                )
+
+    def _refresh_loop(self):
+        while not self._refresh_stop.is_set():
+            try:
+                self.refresh_tick()
+            except Exception:
+                pass
+            self._refresh_stop.wait(self.scan_interval)
+
+    def start_background(self):
+        if self._closed:
+            raise RuntimeError("Hub is closed")
+        if self._refresh_thread and self._refresh_thread.is_alive():
+            return
+        self._refresh_stop.clear()
+        self._refresh_thread = threading.Thread(
+            target=self._refresh_loop, name="fow-memory-refresh", daemon=True
+        )
+        self._refresh_thread.start()
+
+    def stop_background(self):
+        thread = self._refresh_thread
+        if not thread:
+            return
+        self._refresh_stop.set()
+        if thread is not threading.current_thread():
+            thread.join()
+        if not thread.is_alive():
+            self._refresh_thread = None
+
+    def close(self):
+        self.stop_background()
+        if self._refresh_thread and self._refresh_thread.is_alive():
+            return
+        if not self._closed:
+            self.db.close()
+            self._closed = True
 
     def put_asset(self, token, team_id, row, action=None):
         p = self.principal(token)
@@ -538,13 +1066,45 @@ def make_handler(hub):
                 if get and path == "/api/v1/skypilot/dashboard":
                     if not hub.can(principal, "execute"):
                         raise Problem(403, "褰撳墠鎴愬憳娌℃湁 SkyPilot 鍏ュ彛鏉冮檺")
-                    return skypilot_dashboard_config(hub.cfg)
+                    requested_team = q.get("teamId", [principal["teamId"]])[0]
+                    if requested_team != principal["teamId"]:
+                        raise Problem(403, "team binding does not match the session")
+                    return skypilot_dashboard_config(hub.cfg, principal)
                 if not get and path == "/api/v1/auth/logout":
                     hub.sessions.pop(key(token), None)
                     hub.changed.notify_all()
                     return {"ok": True}
+            if path == "/api/v2/bots" and get:
+                return hub.bots(token)
+            if path == "/api/v2/bots" and not get:
+                return hub.put_bot(token, None, body)
+            if path == "/api/v2/bots/activity" and get:
+                return hub.bot_activity(token)
+            if path.startswith("/api/v2/bots/") and not get:
+                parts = path.split("/")
+                if len(parts) == 7 and parts[5] == "memory" and parts[6] == "refresh":
+                    return hub.refresh_bot(token, parts[4], manual=True)
+                if len(parts) == 7 and parts[5] == "memory" and parts[6] == "authorizations":
+                    return hub.authorize_memory_material(token, parts[4], body)
+            if path.startswith("/api/v2/bots/") and not get:
+                parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "versions":
+                    return hub.put_bot(token, parts[4], body)
+                if len(parts) == 5:
+                    return hub.put_bot(token, parts[4], body)
+            if path.startswith("/api/v2/bots/") and get:
+                parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "versions":
+                    return hub.bot_versions(token, parts[4])
+                bot_id = parts[4]
+                rows = [bot for bot in hub.bots(token)["bots"] if bot.get("bot_id") == bot_id]
+                if not rows:
+                    raise Problem(404, "bot not found")
+                return {"bot": rows[0]}
             if path.startswith("/api/v2/teams/"):
                 parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "memory-materials" and not get:
+                    return hub.record_memory_material(token, parts[4], body)
                 if len(parts) >= 6 and parts[5] == "assets":
                     team_id = parts[4]
                     if len(parts) == 6 and get:
@@ -627,7 +1187,7 @@ def make_handler(hub):
             self.end_headers()
             self.wfile.write(raw)
 
-        do_GET = do_POST = respond
+        do_GET = do_POST = do_PUT = respond
 
     return Handler
 
@@ -654,14 +1214,21 @@ def main():
         cfg,
         json.loads(members.read_text(encoding="utf-8-sig")) if members.exists() else {},
     )
-    with TeamServer(
-        (cfg["FOW_SERVER_HOST"], int(cfg["FOW_SERVER_PORT"])), make_handler(hub)
-    ) as server:
-        server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        server.context.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
-        (ROOT / "data" / "server.pid").write_text(str(os.getpid()))
-        print("FOW team API ready (TLS, authentication required)", flush=True)
-        server.serve_forever()
+    try:
+        with TeamServer(
+            (cfg["FOW_SERVER_HOST"], int(cfg["FOW_SERVER_PORT"])), make_handler(hub)
+        ) as server:
+            try:
+                server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                server.context.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
+                (ROOT / "data" / "server.pid").write_text(str(os.getpid()))
+                hub.start_background()
+                print("FOW team API ready (TLS, authentication required)", flush=True)
+                server.serve_forever()
+            finally:
+                hub.stop_background()
+    finally:
+        hub.close()
 
 
 if __name__ == "__main__":

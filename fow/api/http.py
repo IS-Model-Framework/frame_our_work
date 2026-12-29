@@ -4,20 +4,48 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import bots, regression, search, templates, workflow
 from ..adapters import cpu
+from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..executor import LocalExecutor
+from ..memory_refresh import (
+    DEFAULT_TICK_INTERVAL_SECONDS,
+    LocalMemoryRefreshRuntime,
+    create_local_memory_refresh_runtime,
+    is_local_refresh_bot,
+    normalize_memory_ref_key,
+)
 from ..packed.campaign import PROFILE, Flex
 from ..packed.workspace import sky
 from ..runtime import FowRuntime, check_budget
 from ..store import FowStore, StoreError
+
+_BOT_AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
+_BOT_CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+_BOT_SERVER_MANAGED_FIELDS = frozenset(
+    {
+        "owner",
+        "owner_id",
+        "ownerId",
+        "created_by",
+        "createdBy",
+        "created_at",
+        "createdAt",
+        "author",
+        "can_edit",
+        "canEdit",
+        "editable",
+    }
+)
 
 
 def workflow_routes(registry, selected):
@@ -29,13 +57,21 @@ def workflow_routes(registry, selected):
 
 class FowApi:
     def __init__(
-        self, store: FowStore, runtime=None, team_id="default", model=None, actor="local-user"
+        self,
+        store: FowStore,
+        runtime=None,
+        team_id="default",
+        model=None,
+        actor="local-user",
+        *,
+        memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
     ):
         self.store = store
         self.runtime = runtime or FowRuntime(store)
         self.team_id = team_id
         self.model = model
         self.actor = actor
+        self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
         self.flex = Flex(store, self.executor.providers)
@@ -57,6 +93,24 @@ class FowApi:
             allowed_paths=["attention"],
         )
 
+    @property
+    def memory_refresh_runtime(self) -> LocalMemoryRefreshRuntime | None:
+        return self._memory_refresh_runtime
+
+    @memory_refresh_runtime.setter
+    def memory_refresh_runtime(self, runtime: LocalMemoryRefreshRuntime | None) -> None:
+        self._memory_refresh_runtime = runtime
+
+    def _get_memory_refresh_runtime(self) -> LocalMemoryRefreshRuntime:
+        if self._memory_refresh_runtime is None:
+            self._memory_refresh_runtime = create_local_memory_refresh_runtime(
+                self.store.path,
+                scope=self.team_id,
+                connection=self.store._conn if self.store.path == ":memory:" else None,
+                lock=self.store._lock if self.store.path == ":memory:" else None,
+            )
+        return self._memory_refresh_runtime
+
     def dispatch(self, method, path, body):
         parsed = urlparse(path)
         route = parsed.path.strip("/").split("/")
@@ -67,6 +121,8 @@ class FowApi:
             return 400, {"error": "request body must be a JSON object"}
         try:
             return self._route(method, route[2:], body or {}, query)
+        except PermissionError as exc:
+            return 403, {"error": str(exc)}
         except StoreError as exc:
             return 409, {"error": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:
@@ -84,6 +140,8 @@ class FowApi:
                     version INTEGER NOT NULL,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    owner TEXT,
+                    editors TEXT NOT NULL DEFAULT '[]',
                     PRIMARY KEY(team_id, bot_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS v2_run_events (
@@ -122,6 +180,16 @@ class FowApi:
                 );
                 """
             )
+            cols = {
+                row[1]
+                for row in self.store._conn.execute("PRAGMA table_info(v2_bots)")
+            }
+            if "owner" not in cols:
+                self.store._conn.execute("ALTER TABLE v2_bots ADD COLUMN owner TEXT")
+            if "editors" not in cols:
+                self.store._conn.execute(
+                    "ALTER TABLE v2_bots ADD COLUMN editors TEXT NOT NULL DEFAULT '[]'"
+                )
         self._v2_tables_ready = True
 
     def _operations(self, works, running_id=None):
@@ -195,6 +263,21 @@ class FowApi:
                 return 201, self._create_bot(data)
         if route == ["bots", "activity"] and method == "GET":
             return 200, self._bots_activity()
+        if len(route) == 2 and route[0] == "bots" and method == "GET":
+            return self._get_bot(route[1])
+        if len(route) == 3 and route[0] == "bots" and route[2] == "versions":
+            if method == "GET":
+                return self._get_bot_versions(route[1])
+            if method == "POST":
+                return self._publish_bot_version(route[1], data)
+        if (
+            len(route) == 4
+            and route[0] == "bots"
+            and route[2] == "memory"
+            and route[3] == "refresh"
+            and method == "POST"
+        ):
+            return self._manual_refresh_bot_memory(route[1], data)
         if route == ["templates", "draft"] and method == "POST":
             return 200, self._draft_template(data)
         if route == ["providers"] and method == "POST":
@@ -334,6 +417,13 @@ class FowApi:
             with self.store.read():
                 if route == ["server", "session"]:
                     return 200, {"configured": False}
+                if route == ["server", "config"]:
+                    return 200, {
+                        "configured": False,
+                        "login_mode": "local",
+                        "server_url": DEFAULT_SERVER_URL,
+                        "ca_file": None,
+                    }
                 if route == ["health"]:
                     return 200, {
                         "ok": True,
@@ -1025,15 +1115,104 @@ class FowApi:
             }
         return finalized
 
+    @staticmethod
+    def _parse_v2_bot_editors(raw_editors: Any) -> list[str]:
+        if isinstance(raw_editors, list):
+            return [str(ed) for ed in raw_editors if isinstance(ed, str) and ed.strip()]
+        try:
+            parsed = json.loads(raw_editors or "[]")
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [str(ed) for ed in parsed if isinstance(ed, str) and ed.strip()]
+
+    def _query_v2_bot_rows(
+        self, bot_id: str | None = None, *, ascending: bool = False
+    ) -> list[dict[str, Any]]:
+        order = "ASC" if ascending else "DESC"
+        with self.store.read():
+            try:
+                cols = {
+                    row[1]
+                    for row in self.store._conn.execute("PRAGMA table_info(v2_bots)")
+                }
+            except sqlite3.OperationalError:
+                return []
+            if not cols:
+                return []
+            has_acl = "owner" in cols and "editors" in cols
+            select_cols = (
+                "bot_id, version, content, created_at, owner, editors"
+                if has_acl
+                else "bot_id, version, content, created_at"
+            )
+            if bot_id is not None:
+                sql = f"SELECT {select_cols} FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version {order}"
+                params: tuple[Any, ...] = (self.team_id, bot_id)
+            else:
+                sql = f"SELECT {select_cols} FROM v2_bots WHERE team_id=? ORDER BY bot_id, version {order}"
+                params = (self.team_id,)
+            try:
+                rows = self.store._conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return []
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                out.append(
+                    {
+                        "bot_id": row["bot_id"],
+                        "version": int(row["version"]),
+                        "content": row["content"],
+                        "created_at": row["created_at"],
+                        "owner": row["owner"] if has_acl else None,
+                        "editors": row["editors"] if has_acl else "[]",
+                    }
+                )
+            return out
+
+    def _decorate_v2_bot_row(
+        self,
+        row: dict[str, Any],
+        *,
+        runtime_stats: dict[str, Any] | None = None,
+        refresh_runtime: LocalMemoryRefreshRuntime | None = None,
+    ) -> dict[str, Any]:
+        bot = json.loads(row["content"])
+        bot.pop("versions", None)
+        owner = row.get("owner")
+        editors = self._parse_v2_bot_editors(row.get("editors"))
+        author = bot.get("author") or owner
+        editable = bool(
+            self.actor and owner and (self.actor == owner or self.actor in editors)
+        )
+        bot.setdefault("bot_id", row["bot_id"])
+        bot["version"] = int(bot.get("version") or row["version"])
+        bot.setdefault("source", "custom")
+        bot.setdefault("created_at", row.get("created_at"))
+        bot.setdefault("memory_refresh_time", None)
+        bot.setdefault("memory_refresh_timezone", None)
+        bot.update(
+            owner=owner,
+            created_by=owner,
+            author=author,
+            editors=list(editors),
+            editorIds=list(editors),
+            can_edit=editable,
+            editable=editable,
+        )
+        if runtime_stats is not None:
+            bot["runtime_stats"] = runtime_stats
+        if refresh_runtime is not None:
+            bot.update(refresh_runtime.status_for_bot(bot).to_dict())
+        return bot
+
     def _list_bots(self) -> list[dict[str, Any]]:
         with self.store.read():
             works = self.store.list_works(self.team_id)
             assets = templates.library(self.store, self.team_id)
-            custom_rows = self._safe_query_rows(
-                "SELECT content FROM v2_bots WHERE team_id=? ORDER BY bot_id, version DESC",
-                (self.team_id,),
-            )
             metrics_map = self._bot_runtime_metrics(works)
+        custom_rows = self._query_v2_bot_rows(ascending=True)
         default_stats = {
             "status": "idle",
             "active_run_count": 0,
@@ -1206,20 +1385,109 @@ class FowApi:
                 }
             )
 
-        # 3. User-created custom Bots from v2_bots
+        # 3. User-created custom Bots from v2_bots (latest entry per bot_id with full snapshots)
+        grouped_custom: dict[str, list[dict[str, Any]]] = {}
         for row in custom_rows:
-            bot = json.loads(row["content"])
-            bid = bot["bot_id"]
-            ver = int(bot["version"])
+            grouped_custom.setdefault(row["bot_id"], []).append(row)
+
+        runtime = self._get_memory_refresh_runtime()
+        for bid, rows in grouped_custom.items():
+            snapshots = [
+                self._decorate_v2_bot_row(
+                    row,
+                    runtime_stats=metrics_map.get(bid, dict(default_stats)),
+                    refresh_runtime=runtime,
+                )
+                for row in rows
+            ]
+            latest = dict(snapshots[-1])
+            if latest.get("visibility") == "private" and not latest.get("can_edit"):
+                continue
+            ver = int(latest["version"])
             if (bid, ver) in seen_ids:
                 continue
             seen_ids.add((bid, ver))
-            bot["runtime_stats"] = metrics_map.get(bid, dict(default_stats))
-            bot.setdefault("versions", [ver])
-            bot.setdefault("source", "custom")
-            bots.append(bot)
+            latest["latest_version"] = ver
+            latest["versions"] = snapshots
+            bots.append(latest)
+
+        for bot in bots:
+            if bot.get("source") == "custom":
+                continue
+            bot.setdefault("memory_refresh_time", None)
+            bot.setdefault("memory_refresh_timezone", None)
+            receipt = runtime.status_for_bot(bot)
+            bot.update(receipt.to_dict())
 
         return bots
+
+    def _get_bot(self, bot_id: str) -> tuple[int, dict[str, Any]]:
+        rows = self._query_v2_bot_rows(bot_id=bot_id, ascending=True)
+        if rows:
+            with self.store.read():
+                works = self.store.list_works(self.team_id)
+                metrics_map = self._bot_runtime_metrics(works)
+            default_stats = {
+                "status": "idle",
+                "active_run_count": 0,
+                "active_runs": [],
+                "invocation_count": 0,
+                "last_active_at": None,
+                "idle_since": None,
+                "idle_seconds": None,
+            }
+            runtime = self._get_memory_refresh_runtime()
+            snapshots = [
+                self._decorate_v2_bot_row(
+                    row,
+                    runtime_stats=metrics_map.get(bot_id, dict(default_stats)),
+                    refresh_runtime=runtime,
+                )
+                for row in rows
+            ]
+            latest = dict(snapshots[-1])
+            if latest.get("visibility") == "private" and not latest.get("can_edit"):
+                return 404, {"error": f"bot not found: {bot_id}"}
+            latest["latest_version"] = int(latest["version"])
+            latest["versions"] = snapshots
+            return 200, {"bot": latest}
+        found = next((b for b in self._list_bots() if b["bot_id"] == bot_id), None)
+        if found is None:
+            return 404, {"error": f"bot not found: {bot_id}"}
+        return 200, {"bot": found}
+
+    def _get_bot_versions(self, bot_id: str) -> tuple[int, dict[str, Any]]:
+        rows = self._query_v2_bot_rows(bot_id=bot_id, ascending=True)
+        if rows:
+            with self.store.read():
+                works = self.store.list_works(self.team_id)
+                metrics_map = self._bot_runtime_metrics(works)
+            default_stats = {
+                "status": "idle",
+                "active_run_count": 0,
+                "active_runs": [],
+                "invocation_count": 0,
+                "last_active_at": None,
+                "idle_since": None,
+                "idle_seconds": None,
+            }
+            runtime = self._get_memory_refresh_runtime()
+            versions = [
+                self._decorate_v2_bot_row(
+                    row,
+                    runtime_stats=metrics_map.get(bot_id, dict(default_stats)),
+                    refresh_runtime=runtime,
+                )
+                for row in rows
+            ]
+            if any(v.get("visibility") == "private" and not v.get("can_edit") for v in versions):
+                return 404, {"error": f"bot not found: {bot_id}"}
+            return 200, {"botId": bot_id, "versions": versions}
+        matches = [b for b in self._list_bots() if b["bot_id"] == bot_id]
+        if not matches:
+            return 404, {"error": f"bot not found: {bot_id}"}
+        matches.sort(key=lambda item: int(item.get("version", 1)))
+        return 200, {"botId": bot_id, "versions": matches}
 
     def _get_bots(self, query: dict[str, list[str]]) -> dict[str, Any]:
         bots = self._list_bots()
@@ -1251,133 +1519,519 @@ class FowApi:
             "domains": ["PallasKernels", "LLOScope", "开源框架适配", "通用"],
         }
 
-    def _create_bot(self, data: dict[str, Any]) -> dict[str, Any]:
-        self._ensure_v2_tables()
-        name = (data.get("name") or "").strip()
+    @staticmethod
+    def _validate_editors_field(data: dict[str, Any]) -> list[str] | None:
+        if "editors" not in data and "editorIds" not in data:
+            return None
+        requested_editors = data["editors"] if "editors" in data else data["editorIds"]
+        if not isinstance(requested_editors, list) or any(
+            not isinstance(ed, str) or not ed.strip() for ed in requested_editors
+        ):
+            raise ValueError("editors must be a list of non-empty member ids")
+        normalized = [ed.strip() for ed in requested_editors]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("editors must not contain duplicates")
+        return normalized
+
+    def _build_v2_bot_doc(
+        self,
+        bot_id: str,
+        version: int,
+        data: dict[str, Any],
+        *,
+        current: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        base = current or {}
+        if "name" in data or current is None:
+            raw_name = data.get("name")
+            name = raw_name.strip() if isinstance(raw_name, str) else ""
+        else:
+            name = str(base.get("name") or "").strip()
         if not name or len(name) > 80:
             raise ValueError("Bot 名称不能为空且须在 80 字以内。")
-        mode = data.get("execution_mode") or data.get("executionMode") or "agent"
+
+        if "execution_mode" in data or "executionMode" in data or current is None:
+            mode = data.get("execution_mode") or data.get("executionMode") or "agent"
+        else:
+            mode = base.get("execution_mode") or "agent"
         if mode not in ("agent", "code_only"):
             raise ValueError("execution_mode 仅支持 agent 或 code_only。")
-        gate = data.get("acceptance_gate") or data.get("acceptanceGate") or {"mode": "none", "auto_checks": []}
+
+        if "acceptance_gate" in data or "acceptanceGate" in data or current is None:
+            gate = (
+                data.get("acceptance_gate")
+                or data.get("acceptanceGate")
+                or {"mode": "none", "auto_checks": []}
+            )
+        else:
+            gate = base.get("acceptance_gate") or {"mode": "none", "auto_checks": []}
         if isinstance(gate, str):
             gate = {"mode": gate, "auto_checks": []}
+        if not isinstance(gate, dict):
+            raise ValueError("acceptance_gate 须为对象。")
         gate_mode = gate.get("mode", "none")
         if gate_mode not in ACCEPTANCE_MODES:
             raise ValueError(f"不支持的门禁模式：{gate_mode}")
 
-        callable_bots = data.get("callable_bots") if "callable_bots" in data else data.get("callableBots", [])
-        if not isinstance(callable_bots, list):
-            raise ValueError("callable_bots 须为数组。")
-        callable_bots = [str(x).strip() for x in callable_bots if str(x).strip()]
+        if "callable_bots" in data or "callableBots" in data:
+            raw_callable = (
+                data.get("callable_bots")
+                if "callable_bots" in data
+                else data.get("callableBots", [])
+            )
+            if not isinstance(raw_callable, list):
+                raise ValueError("callable_bots 须为数组。")
+            callable_bots = [str(x).strip() for x in raw_callable if str(x).strip()]
+        elif current is not None and mode == "code_only" and base.get("execution_mode") != "code_only":
+            callable_bots = []
+        else:
+            callable_bots = [str(x).strip() for x in (base.get("callable_bots") or []) if str(x).strip()]
 
-        code_ep = (data.get("code_entrypoint") or data.get("codeEntrypoint") or "").strip() or None
-        raw_runtime = data.get("runtime") if isinstance(data.get("runtime"), dict) else None
+        if "code_entrypoint" in data or "codeEntrypoint" in data:
+            raw_ep = (
+                data.get("code_entrypoint")
+                if "code_entrypoint" in data
+                else data.get("codeEntrypoint")
+            )
+            code_ep = raw_ep.strip() if isinstance(raw_ep, str) and raw_ep.strip() else None
+        else:
+            code_ep = base.get("code_entrypoint") or None
 
         if mode == "code_only":
             if not code_ep:
                 raise ValueError("强代码约束（code_only）Bot 必须声明 code_entrypoint。")
-            if raw_runtime and any(
-                raw_runtime.get(k) for k in ("agent", "agentSource", "model", "reasoningEffort")
+            explicit_runtime = data.get("runtime") if isinstance(data.get("runtime"), dict) else None
+            if explicit_runtime and any(
+                explicit_runtime.get(k)
+                for k in ("agent", "agentSource", "model", "reasoningEffort")
             ):
                 raise ValueError("code_only Bot 不允许携带 Agent / 模型 / 思考强度配置。")
             if callable_bots:
                 raise ValueError("code_only Bot 不允许配置动态唤起其他 Bot（callable_bots）。")
             runtime = None
         else:
-            rt = raw_runtime or {}
-            runtime = {
-                "agent": rt.get("agent") or data.get("agent") or "codex",
-                "agentSource": rt.get("agentSource") or data.get("agentSource"),
-                "model": rt.get("model") or data.get("model"),
-                "reasoningEffort": rt.get("reasoningEffort") or data.get("reasoningEffort"),
-            }
+            if "runtime" in data:
+                raw_rt = data.get("runtime")
+                if raw_rt is not None and not isinstance(raw_rt, dict):
+                    raise ValueError("runtime 须为 JSON 对象或 null。")
+                rt = raw_rt or {}
+                runtime = {
+                    "agent": rt.get("agent") or data.get("agent") or "codex",
+                    "agentSource": (
+                        rt["agentSource"]
+                        if "agentSource" in rt
+                        else (
+                            rt["agent_source"]
+                            if "agent_source" in rt
+                            else data.get("agentSource", data.get("agent_source"))
+                        )
+                    ),
+                    "model": rt["model"] if "model" in rt else data.get("model"),
+                    "reasoningEffort": (
+                        rt["reasoningEffort"]
+                        if "reasoningEffort" in rt
+                        else (
+                            rt["reasoning_effort"]
+                            if "reasoning_effort" in rt
+                            else data.get("reasoningEffort", data.get("reasoning_effort"))
+                        )
+                    ),
+                }
+            else:
+                prev_rt = base.get("runtime") if isinstance(base.get("runtime"), dict) else {}
+                runtime = {
+                    "agent": (
+                        data.get("agent")
+                        if "agent" in data
+                        else (prev_rt.get("agent") or "codex")
+                    ),
+                    "agentSource": (
+                        data.get("agentSource", data.get("agent_source"))
+                        if ("agentSource" in data or "agent_source" in data)
+                        else prev_rt.get("agentSource")
+                    ),
+                    "model": data.get("model") if "model" in data else prev_rt.get("model"),
+                    "reasoningEffort": (
+                        data.get("reasoningEffort", data.get("reasoning_effort"))
+                        if ("reasoningEffort" in data or "reasoning_effort" in data)
+                        else prev_rt.get("reasoningEffort")
+                    ),
+                }
             code_ep = None
 
-        raw_id = (data.get("bot_id") or data.get("botId") or "").strip()
-        if raw_id:
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{1,48}", raw_id):
-                raise ValueError("bot_id 仅允许字母、数字、点、横线和下划线。")
-            bot_id = raw_id
+        if any(k in data for k in ("avatar", "avatar_id", "avatarId")):
+            raw_avatar = None
+            for key_name in ("avatar", "avatar_id", "avatarId"):
+                if key_name not in data:
+                    continue
+                candidate = data[key_name]
+                if candidate is None or (isinstance(candidate, str) and not candidate.strip()):
+                    continue
+                raw_avatar = candidate
+                break
+            if raw_avatar is None:
+                avatar = base.get("avatar") or "avatar-01"
+            else:
+                if not isinstance(raw_avatar, str) or not _BOT_AVATAR_ID.fullmatch(raw_avatar.strip()):
+                    raise ValueError("avatar must be avatar-01 through avatar-20")
+                avatar = raw_avatar.strip()
         else:
-            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24]
-            bot_id = f"bot-{slug or 'custom'}-{uuid.uuid4().hex[:6]}"
+            avatar = base.get("avatar") or "avatar-01"
 
-        domain = (data.get("domain") or "通用").strip() or "通用"
-        visibility = (data.get("visibility") or "team").strip()
+        if "memory_ref" in data or "memoryRef" in data:
+            raw_memory_ref = (
+                data.get("memory_ref") if "memory_ref" in data else data.get("memoryRef")
+            )
+            if raw_memory_ref is None or str(raw_memory_ref).strip() == "":
+                memory_ref: str | None = None
+            else:
+                _, memory_ref = normalize_memory_ref_key(
+                    self.team_id, bot_id, str(raw_memory_ref).strip()
+                )
+        else:
+            memory_ref = base.get("memory_ref")
+
+        if "memory_refresh_time" in data or "memoryRefreshTime" in data:
+            refresh_time = (
+                data.get("memory_refresh_time")
+                if "memory_refresh_time" in data
+                else data.get("memoryRefreshTime")
+            )
+        else:
+            refresh_time = base.get("memory_refresh_time")
+
+        if "memory_refresh_timezone" in data or "memoryRefreshTimezone" in data:
+            refresh_tz = (
+                data.get("memory_refresh_timezone")
+                if "memory_refresh_timezone" in data
+                else data.get("memoryRefreshTimezone")
+            )
+        else:
+            refresh_tz = base.get("memory_refresh_timezone")
+
+        if refresh_time is not None:
+            if not isinstance(refresh_time, str) or not _BOT_CLOCK_TIME.fullmatch(refresh_time):
+                raise ValueError("memory_refresh_time must be HH:MM or null")
+        if refresh_tz is not None:
+            if not isinstance(refresh_tz, str) or not refresh_tz.strip():
+                raise ValueError("memory_refresh_timezone must be an IANA timezone")
+            try:
+                ZoneInfo(refresh_tz)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError("memory_refresh_timezone must be an IANA timezone") from exc
+        if refresh_time is not None and refresh_tz is None:
+            raise ValueError("memory_refresh_timezone is required when memory refresh is enabled")
+
+        if "domain" in data or current is None:
+            domain = (data.get("domain") or "通用").strip() or "通用"
+        else:
+            domain = base.get("domain") or "通用"
+
+        if "visibility" in data or current is None:
+            visibility = (data.get("visibility") or "team").strip()
+        else:
+            visibility = base.get("visibility") or "team"
         if visibility not in ("private", "team", "public"):
             raise ValueError("visibility 仅支持 private、team 或 public。")
-        raw_skills = data.get("skills") or []
-        skills = []
-        if isinstance(raw_skills, list):
-            for idx, item in enumerate(raw_skills):
-                if isinstance(item, dict):
-                    skills.append(
-                        {
-                            "filename": str(item.get("filename") or f"skill-{idx + 1}.md"),
-                            "version": int(item.get("version") or 1),
-                            "text": str(item.get("text") or ""),
-                        }
-                    )
-                elif isinstance(item, str) and item.strip():
-                    skills.append({"filename": f"skill-{idx + 1}.md", "version": 1, "text": item.strip()})
 
-        tags = data.get("tags") or [domain, "Agent" if mode == "agent" else "强代码约束"]
-        if isinstance(tags, str):
-            tags = [t.strip() for t in tags.split(",") if t.strip()]
+        if "skills" in data or current is None:
+            raw_skills = data.get("skills") or []
+            skills = []
+            if isinstance(raw_skills, list):
+                for idx, item in enumerate(raw_skills):
+                    if isinstance(item, dict):
+                        skills.append(
+                            {
+                                "filename": str(item.get("filename") or f"skill-{idx + 1}.md"),
+                                "version": int(item.get("version") or 1),
+                                "text": str(item.get("text") or ""),
+                            }
+                        )
+                    elif isinstance(item, str) and item.strip():
+                        skills.append(
+                            {"filename": f"skill-{idx + 1}.md", "version": 1, "text": item.strip()}
+                        )
+        else:
+            skills = list(base.get("skills") or [])
+
+        if "tags" in data or current is None:
+            tags = data.get("tags") or [domain, "Agent" if mode == "agent" else "强代码约束"]
+            if isinstance(tags, str):
+                tags = [t.strip() for t in tags.split(",") if t.strip()]
+            tags = list(tags)
+        else:
+            tags = list(base.get("tags") or [domain, "Agent" if mode == "agent" else "强代码约束"])
+
+        if "description" in data or current is None:
+            description = str(data.get("description") or "").strip()
+        else:
+            description = str(base.get("description") or "").strip()
+
+        if "soul" in data or current is None:
+            soul = (
+                str(data.get("soul") or "").strip()
+                or f"负责 {domain} 领域中的 {name} 任务，遵循团队工程契约。"
+            )
+        else:
+            soul = str(base.get("soul") or "").strip()
+
+        if "constraints" in data:
+            raw_constraints = data.get("constraints")
+            if raw_constraints is None:
+                constraints = {}
+            elif isinstance(raw_constraints, dict):
+                constraints = dict(raw_constraints)
+            else:
+                raise ValueError("constraints 须为 JSON 对象。")
+        else:
+            constraints = dict(base.get("constraints") or {})
+
+        if "metrics_schema" in data:
+            metrics_schema = (
+                dict(data["metrics_schema"]) if isinstance(data.get("metrics_schema"), dict) else {}
+            )
+        else:
+            metrics_schema = dict(base.get("metrics_schema") or {})
+
+        if "artifacts_schema" in data:
+            artifacts_schema = (
+                dict(data["artifacts_schema"])
+                if isinstance(data.get("artifacts_schema"), dict)
+                else {}
+            )
+        else:
+            artifacts_schema = dict(base.get("artifacts_schema") or {})
+
+        now = utc_now()
+        return {
+            "bot_id": bot_id,
+            "version": version,
+            "name": name,
+            "description": description,
+            "domain": domain,
+            "tags": tags,
+            "visibility": visibility,
+            "avatar": avatar,
+            "soul": soul,
+            "memory_ref": memory_ref,
+            "memory_refresh_time": refresh_time,
+            "memory_refresh_timezone": refresh_tz,
+            "skills": skills,
+            "constraints": constraints,
+            "execution_mode": mode,
+            "runtime": runtime,
+            "code_entrypoint": code_ep,
+            "callable_bots": callable_bots,
+            "acceptance_gate": {
+                "mode": gate_mode,
+                "auto_checks": list(gate.get("auto_checks") or []),
+            },
+            "metrics_schema": metrics_schema,
+            "artifacts_schema": artifacts_schema,
+            "source": "custom",
+            "author": self.actor,
+            "created_at": now,
+        }
+
+    def _create_bot(self, data: dict[str, Any]) -> dict[str, Any]:
+        self._ensure_v2_tables()
+        if _BOT_SERVER_MANAGED_FIELDS.intersection(data):
+            raise ValueError("ownership and edit metadata are server-managed")
+        raw_name = data.get("name")
+        name_for_slug = raw_name.strip() if isinstance(raw_name, str) else ""
+        raw_id_val = data.get("bot_id") if data.get("bot_id") is not None else data.get("botId")
+        if raw_id_val is None or (isinstance(raw_id_val, str) and not raw_id_val.strip()):
+            slug = re.sub(r"[^a-z0-9]+", "-", name_for_slug.lower()).strip("-")[:24]
+            bot_id = f"bot-{slug or 'custom'}-{uuid.uuid4().hex[:6]}"
+        elif isinstance(raw_id_val, str):
+            bot_id = raw_id_val.strip()
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{1,48}", bot_id):
+                raise ValueError("bot_id 仅允许字母、数字、点、横线和下划线。")
+        else:
+            raise ValueError("bot_id 仅允许字母、数字、点、横线和下划线。")
+
+        requested_editors = self._validate_editors_field(data)
 
         with self.store.write():
-            latest = self.store._conn.execute(
-                "SELECT MAX(version) FROM v2_bots WHERE team_id=? AND bot_id=?",
+            latest_row = self.store._conn.execute(
+                "SELECT version, content, owner, editors FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version DESC LIMIT 1",
                 (self.team_id, bot_id),
-            ).fetchone()[0]
-            version = (latest or 0) + 1
-            now = utc_now()
-            bot_doc = {
-                "bot_id": bot_id,
-                "version": version,
-                "versions": list(range(1, version + 1)),
-                "name": name,
-                "description": str(data.get("description") or "").strip(),
-                "domain": domain,
-                "tags": list(tags),
-                "visibility": visibility,
-                "soul": str(data.get("soul") or "").strip()
-                or f"负责 {domain} 领域中的 {name} 任务，遵循团队工程契约。",
-                "memory_ref": data.get("memory_ref") or data.get("memoryRef") or None,
-                "skills": skills,
-                "constraints": data.get("constraints") if isinstance(data.get("constraints"), dict) else {},
-                "execution_mode": mode,
-                "runtime": runtime,
-                "code_entrypoint": code_ep,
-                "callable_bots": callable_bots,
-                "acceptance_gate": {
-                    "mode": gate_mode,
-                    "auto_checks": list(gate.get("auto_checks") or []),
-                },
-                "metrics_schema": data.get("metrics_schema")
-                if isinstance(data.get("metrics_schema"), dict)
-                else {},
-                "artifacts_schema": data.get("artifacts_schema")
-                if isinstance(data.get("artifacts_schema"), dict)
-                else {},
-                "source": "custom",
-                "created_at": now,
-            }
+            ).fetchone()
+            if latest_row:
+                owner = latest_row["owner"] or self.actor
+                existing_editors = self._parse_v2_bot_editors(latest_row["editors"])
+                if self.actor != owner and self.actor not in existing_editors:
+                    raise PermissionError("bot is not editable by this account")
+                if requested_editors is not None and self.actor != owner:
+                    raise PermissionError("only the bot owner can change editors")
+                editors = requested_editors if requested_editors is not None else existing_editors
+                version = int(latest_row["version"]) + 1
+                current = json.loads(latest_row["content"])
+            else:
+                owner = self.actor
+                editors = requested_editors if requested_editors is not None else []
+                version = 1
+                current = None
+            bot_doc = self._build_v2_bot_doc(bot_id, version, data, current=current)
             self.store._conn.execute(
-                "INSERT INTO v2_bots(team_id, bot_id, version, content, created_at) VALUES (?, ?, ?, ?, ?)",
-                (self.team_id, bot_id, version, canonical_json(bot_doc), now),
+                "INSERT INTO v2_bots(team_id, bot_id, version, content, created_at, owner, editors) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self.team_id,
+                    bot_id,
+                    version,
+                    canonical_json(bot_doc),
+                    bot_doc["created_at"],
+                    owner,
+                    canonical_json(editors),
+                ),
             )
-        bot_doc["runtime_stats"] = {
-            "status": "idle",
-            "active_run_count": 0,
-            "active_runs": [],
-            "invocation_count": 0,
-            "last_active_at": None,
-            "idle_since": None,
-            "idle_seconds": None,
+        _, result = self._get_bot(bot_id)
+        return result
+
+    def _publish_bot_version(
+        self, bot_id: str, data: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        self._ensure_v2_tables()
+        if _BOT_SERVER_MANAGED_FIELDS.intersection(data):
+            raise ValueError("ownership and edit metadata are server-managed")
+        requested_editors = self._validate_editors_field(data)
+
+        missing_custom = False
+        with self.store.write():
+            latest_row = self.store._conn.execute(
+                "SELECT version, content, owner, editors FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+                (self.team_id, bot_id),
+            ).fetchone()
+            if latest_row is None:
+                missing_custom = True
+            else:
+                owner = latest_row["owner"]
+                existing_editors = self._parse_v2_bot_editors(latest_row["editors"])
+                if not self.actor or not owner or (self.actor != owner and self.actor not in existing_editors):
+                    raise PermissionError("bot is not editable by this account")
+                raw_base = data.get("base_version", data.get("baseVersion"))
+                if raw_base is None or isinstance(raw_base, bool):
+                    raise ValueError("base_version is required")
+                try:
+                    requested_base = int(raw_base)
+                except (TypeError, ValueError):
+                    raise ValueError("base_version is required") from None
+                if requested_base != int(latest_row["version"]):
+                    raise StoreError("bot base version is stale")
+                if requested_editors is not None and self.actor != owner:
+                    raise PermissionError("only the bot owner can change editors")
+                editors = requested_editors if requested_editors is not None else existing_editors
+                current = json.loads(latest_row["content"])
+                version = int(latest_row["version"]) + 1
+                bot_doc = self._build_v2_bot_doc(bot_id, version, data, current=current)
+                self.store._conn.execute(
+                    "INSERT INTO v2_bots(team_id, bot_id, version, content, created_at, owner, editors) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        self.team_id,
+                        bot_id,
+                        version,
+                        canonical_json(bot_doc),
+                        bot_doc["created_at"],
+                        owner,
+                        canonical_json(editors),
+                    ),
+                )
+        if missing_custom:
+            existing = next((b for b in self._list_bots() if b["bot_id"] == bot_id), None)
+            if existing is not None and existing.get("source") in ("builtin", "asset"):
+                raise PermissionError("builtin or asset bots are read-only")
+            return 404, {"error": f"bot not found: {bot_id}"}
+        _, result = self._get_bot(bot_id)
+        return 201, result
+
+    def _manual_refresh_bot_memory(
+        self, bot_id: str, data: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        self._ensure_v2_tables()
+        allowed_keys = {"refresh_key", "refreshKey"}
+        if set(data) - allowed_keys:
+            raise ValueError("unexpected fields in memory refresh request")
+
+        with self.store.read():
+            custom_row = self.store._conn.execute(
+                "SELECT version, content, owner, editors FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+                (self.team_id, bot_id),
+            ).fetchone()
+
+        if custom_row is None:
+            all_bots = self._list_bots()
+            existing = next((b for b in all_bots if b["bot_id"] == bot_id), None)
+            if existing is None:
+                return 404, {"error": f"bot not found: {bot_id}"}
+            if existing.get("source") in ("builtin", "asset"):
+                return 403, {"error": "builtin or asset bots are read-only and cannot be refreshed manually"}
+            if not is_local_refresh_bot(existing, local_team_id=self.team_id):
+                return 403, {"error": "team/hub bots must be refreshed via Hub"}
+            return 403, {"error": "only the bot owner or an authorized editor can trigger memory refresh"}
+
+        bot_doc = json.loads(custom_row["content"])
+        bot_doc.setdefault("bot_id", bot_id)
+        bot_doc.setdefault("version", int(custom_row["version"]))
+        bot_doc.setdefault("source", "custom")
+        bot_doc.setdefault("team_id", self.team_id)
+
+        if not is_local_refresh_bot(bot_doc, local_team_id=self.team_id):
+            return 403, {"error": "team/hub bots must be refreshed via Hub"}
+
+        owner = custom_row["owner"]
+        try:
+            editors = json.loads(custom_row["editors"] or "[]")
+        except (TypeError, ValueError):
+            editors = []
+        if not isinstance(editors, list):
+            editors = []
+
+        if not self.actor or owner is None or (self.actor != owner and self.actor not in editors):
+            return 403, {"error": "only the bot owner or an authorized editor can trigger memory refresh"}
+
+        # Validate memory_ref safety before executing
+        normalize_memory_ref_key(self.team_id, bot_id, bot_doc.get("memory_ref"))
+
+        refresh_key = data.get("refresh_key") or data.get("refreshKey")
+        if refresh_key is not None and (not isinstance(refresh_key, str) or not refresh_key.strip()):
+            raise ValueError("refresh_key must be a non-empty string")
+
+        runtime = self._get_memory_refresh_runtime()
+        result = runtime.run_manual(
+            bot_doc,
+            actor=self.actor,
+            refresh_key=refresh_key,
+        )
+        receipt_dict = (
+            result.receipt.to_dict()
+            if result.receipt is not None
+            else runtime.status_for_bot(bot_doc).to_dict()
+        )
+        payload: dict[str, Any] = {
+            "ok": result.status in ("refreshed", "skipped_duplicate"),
+            "bot_id": bot_id,
+            "version": int(bot_doc["version"]),
+            "trigger": "manual",
+            "refresh_key": result.refresh_key,
+            "status": "succeeded" if result.status == "refreshed" else result.status,
+            "receipt": receipt_dict,
+            **receipt_dict,
         }
-        return {"bot": bot_doc}
+        if result.status == "refreshed":
+            return 200, payload
+        if result.status == "skipped_duplicate":
+            payload["idempotent"] = True
+            return 200, payload
+        payload["error"] = result.reason or receipt_dict.get("last_refresh_error") or "memory refresh failed"
+        if result.status in ("unavailable", "cancelled"):
+            return 503, payload
+        if result.status == "rejected_unapproved":
+            return 422, payload
+        if result.reason and "not authorized" in result.reason.lower():
+            return 403, payload
+        if result.execution and result.execution.details.get("reason") == "no_approved_entries":
+            return 422, payload
+        return 500, payload
 
     def _bots_activity(self) -> dict[str, Any]:
         bots = self._list_bots()
@@ -1399,6 +2053,15 @@ class FowApi:
                     "name": b["name"],
                     "domain": b["domain"],
                     "execution_mode": b["execution_mode"],
+                    "memory_ref": b.get("memory_ref"),
+                    "memory_refresh_time": b.get("memory_refresh_time"),
+                    "memory_refresh_timezone": b.get("memory_refresh_timezone"),
+                    "memory_refresh_enabled_runtime": b.get("memory_refresh_enabled_runtime", False),
+                    "memory_refresh_status": b.get("memory_refresh_status", "disabled"),
+                    "last_refreshed_at": b.get("last_refreshed_at"),
+                    "next_refresh_at": b.get("next_refresh_at"),
+                    "last_refresh_error": b.get("last_refresh_error"),
+                    "last_refresh_entry_count": b.get("last_refresh_entry_count"),
                     "status": st,
                     "active_run_count": rs.get("active_run_count", 0),
                     "active_runs": rs.get("active_runs", []),
@@ -1585,6 +2248,9 @@ class FowApi:
         latest_lookup: dict[str, dict[str, Any]] = {}
         for b in catalog_bots:
             bot_lookup[(b["bot_id"], int(b["version"]))] = b
+            for snap in b.get("versions") or []:
+                if isinstance(snap, dict) and "version" in snap:
+                    bot_lookup.setdefault((b["bot_id"], int(snap["version"])), snap)
             if b["bot_id"] not in latest_lookup or int(b["version"]) > int(latest_lookup[b["bot_id"]]["version"]):
                 latest_lookup[b["bot_id"]] = b
 
@@ -2186,6 +2852,16 @@ class FowApi:
             (b for b in bots if b["bot_id"] == bot_id and (ver is None or int(b["version"]) == int(ver))),
             None,
         )
+        if not bot and ver is not None:
+            for item in bots:
+                if item["bot_id"] != bot_id:
+                    continue
+                for snap in item.get("versions") or []:
+                    if isinstance(snap, dict) and int(snap.get("version", 0)) == int(ver):
+                        bot = snap
+                        break
+                if bot:
+                    break
         if not bot:
             return 404, {"error": f"Bot 库中不存在 {bot_id}。"}
         reason = str(data.get("reason") or "手动邀请进入任务大圆桌协作").strip()[:200]
@@ -2668,6 +3344,120 @@ def make_handler(
     return Handler
 
 
+def _attach_memory_refresh_lifecycle(
+    server: ThreadingHTTPServer,
+    api: Any,
+    dev_api: FowApi | None,
+    *,
+    remote: Any,
+    interval_seconds: float,
+    clock: Callable[[], datetime] | None,
+    runtime: LocalMemoryRefreshRuntime | None,
+) -> None:
+    """Wire local memory-refresh background tick start/stop into ``serve()`` lifecycle.
+
+    Strictly attaches only to local ``FowApi`` instances (never to ``DesktopTeam``
+    when connected to a Hub) so team bots are never double-scheduled locally.
+    """
+    managed_runtimes: list[LocalMemoryRefreshRuntime] = []
+    is_desktop_runtime = False
+
+    if not remote:
+        from ..runtime_config import DesktopRuntime
+
+        if isinstance(api, DesktopRuntime):
+            is_desktop_runtime = True
+
+            def make_local_refresh(local_api):
+                local_rt = (
+                    runtime
+                    if runtime is not None and not managed_runtimes
+                    else create_local_memory_refresh_runtime(
+                        local_api.store.path,
+                        scope=local_api.team_id,
+                        clock=clock,
+                        interval_seconds=interval_seconds,
+                        connection=local_api.store._conn if local_api.store.path == ":memory:" else None,
+                        lock=local_api.store._lock if local_api.store.path == ":memory:" else None,
+                    )
+                )
+                local_api.memory_refresh_runtime = local_rt
+                local_rt.start()
+                managed_runtimes.append(local_rt)
+                return local_rt
+
+            api.set_refresh_factory(make_local_refresh)
+            server.memory_refresh_runtime = api.local_refresh
+        else:
+            server.memory_refresh_runtime = None
+
+    local_api = api
+    if not remote and isinstance(api, DesktopRuntime):
+        local_api = None
+    if not remote and isinstance(local_api, FowApi):
+        local_rt = runtime or create_local_memory_refresh_runtime(
+            local_api.store.path,
+            scope=local_api.team_id,
+            clock=clock,
+            interval_seconds=interval_seconds,
+            connection=local_api.store._conn if local_api.store.path == ":memory:" else None,
+            lock=local_api.store._lock if local_api.store.path == ":memory:" else None,
+        )
+        local_api.memory_refresh_runtime = local_rt
+        local_rt.start()
+        managed_runtimes.append(local_rt)
+        server.memory_refresh_runtime = local_rt
+    elif not is_desktop_runtime:
+        server.memory_refresh_runtime = None
+
+    if dev_api is not None:
+        dev_rt = create_local_memory_refresh_runtime(
+            dev_api.store.path,
+            scope=dev_api.team_id,
+            clock=clock,
+            interval_seconds=interval_seconds,
+            connection=dev_api.store._conn if dev_api.store.path == ":memory:" else None,
+            lock=dev_api.store._lock if dev_api.store.path == ":memory:" else None,
+        )
+        dev_api.memory_refresh_runtime = dev_rt
+        dev_rt.start()
+        managed_runtimes.append(dev_rt)
+        server.dev_memory_refresh_runtime = dev_rt
+    else:
+        server.dev_memory_refresh_runtime = None
+
+    def stop_memory_refresh(timeout: float | None = None) -> bool:
+        for rt in managed_runtimes:
+            rt.request_stop()
+        all_stopped = True
+        for rt in managed_runtimes:
+            if not rt.stop(timeout=timeout):
+                all_stopped = False
+        return all_stopped
+
+    server.stop_memory_refresh = stop_memory_refresh
+
+    orig_shutdown = server.shutdown
+    orig_server_close = server.server_close
+
+    def _shutdown_with_refresh() -> None:
+        for rt in managed_runtimes:
+            rt.request_stop()
+        try:
+            orig_shutdown()
+        finally:
+            stop_memory_refresh(timeout=None)
+
+    def _close_with_refresh() -> None:
+        try:
+            stop_memory_refresh(timeout=None)
+        finally:
+            orig_server_close()
+
+    server.shutdown = _shutdown_with_refresh  # type: ignore[method-assign]
+    server.server_close = _close_with_refresh  # type: ignore[method-assign]
+
+
 def serve(
     store: FowStore,
     host: str = "127.0.0.1",
@@ -2677,10 +3467,24 @@ def serve(
     model=None,
     remote=None,
     dev_store=None,
+    memory_refresh_interval_seconds: float = DEFAULT_TICK_INTERVAL_SECONDS,
+    memory_refresh_clock: Callable[[], datetime] | None = None,
+    memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
+    client_config=None,
+    config_path=None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("local experiments require 127.0.0.1")
-    if remote:
+    if client_config is not None:
+        from ..runtime_config import DesktopRuntime
+
+        api = DesktopRuntime(
+            store,
+            client_config,
+            lambda db, actor: FowApi(db, model=model, actor=actor),
+            config_file=config_path,
+        )
+    elif remote:
         from ..remote import DesktopTeam
 
         api = DesktopTeam(store, remote, lambda db, actor: FowApi(db, model=model, actor=actor))
@@ -2689,6 +3493,15 @@ def serve(
     dev_api = FowApi(dev_store, model=model) if dev_store else None
     server = ThreadingHTTPServer((host, port), make_handler(api, static_root, dev_api=dev_api))
     server.dev_api = dev_api
-    server.executor = api if remote else api.executor
+    server.executor = api if client_config is not None or remote else api.executor
     server.api = api
+    _attach_memory_refresh_lifecycle(
+        server,
+        api,
+        dev_api,
+        remote=remote,
+        interval_seconds=memory_refresh_interval_seconds,
+        clock=memory_refresh_clock,
+        runtime=memory_refresh_runtime,
+    )
     return server

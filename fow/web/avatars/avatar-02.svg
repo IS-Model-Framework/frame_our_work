@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小狐狸">
+  <rect width="64" height="64" rx="18" fill="#FDE8D7"/>
+  <path d="M13 30L12 10L27 20Q32 18 37 20L52 10L51 30C55 37 51 48 32 54C13 48 9 37 13 30Z" fill="#EC7A3E" stroke="#34383C" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M16 24L16 14.5L23.5 20Z" fill="#463E3A"/>
+  <path d="M48 24L48 14.5L40.5 20Z" fill="#463E3A"/>
+  <path d="M13 36Q22 33 27 42Q32 45 37 42Q42 33 51 36C49 46 42 51 32 54C22 51 15 46 13 36Z" fill="#FFF7EB"/>
+  <path d="M13 36C15 46 22 51 32 54C42 51 49 46 51 36" fill="none" stroke="#34383C" stroke-width="2.4" stroke-linejoin="round"/>
+  <circle cx="23.5" cy="34" r="3" fill="#34383C"/>
+  <circle cx="40.5" cy="34" r="3" fill="#34383C"/>
+  <circle cx="22.5" cy="32.9" r="1" fill="#FFFDF7"/>
+  <circle cx="39.5" cy="32.9" r="1" fill="#FFFDF7"/>
+  <ellipse cx="18.5" cy="39" rx="3" ry="1.6" fill="#F4A48E"/>
+  <ellipse cx="45.5" cy="39" rx="3" ry="1.6" fill="#F4A48E"/>
+  <ellipse cx="32" cy="42.5" rx="3.3" ry="2.4" fill="#34383C"/>
+  <path d="M28.5 46.2Q32 48.8 35.5 46.2" fill="none" stroke="#34383C" stroke-width="1.9" stroke-linecap="round"/>
+</svg>

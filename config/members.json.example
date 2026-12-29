@@ -1,0 +1,8 @@
+{
+  "<realUnionId>": {
+    "corpId": "<CorpId>",
+    "team": "infra",
+    "handle": "replace-me",
+    "role": "reader"
+  }
+}

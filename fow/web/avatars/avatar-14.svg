@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小章鱼">
+  <rect width="64" height="64" rx="18" fill="#F3E4F8"/>
+  <path d="M14 44C10 47 11 53 16 52C20 51 20 46 23 47C25 51 28 54 32 54C36 54 39 51 41 47C44 46 44 51 48 52C53 53 54 47 50 44" fill="#B57EDC" stroke="#34383C" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M15 33C15 20 22 14 32 14C42 14 49 20 49 33C49 43 42 48 32 48C22 48 15 43 15 33Z" fill="#C28EE8" stroke="#34383C" stroke-width="2.4"/>
+  <circle cx="23.5" cy="33" r="3" fill="#34383C"/>
+  <circle cx="40.5" cy="33" r="3" fill="#34383C"/>
+  <circle cx="22.6" cy="31.9" r="1" fill="#FFF"/>
+  <circle cx="39.6" cy="31.9" r="1" fill="#FFF"/>
+  <ellipse cx="19" cy="37.5" rx="3" ry="1.6" fill="#F5A8BC"/>
+  <ellipse cx="45" cy="37.5" rx="3" ry="1.6" fill="#F5A8BC"/>
+  <path d="M28.5 38.5Q32 42 35.5 38.5" fill="none" stroke="#34383C" stroke-width="1.9" stroke-linecap="round"/>
+  <circle cx="23" cy="21" r="2.2" fill="#D9B4F4"/>
+  <circle cx="28" cy="18.5" r="1.4" fill="#D9B4F4"/>
+</svg>

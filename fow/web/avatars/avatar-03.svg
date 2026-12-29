@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="猫头鹰">
+  <rect width="64" height="64" rx="18" fill="#E6E2F8"/>
+  <path d="M14 23L15 11L25 18Q32 16 39 18L49 11L50 23C54 29 54 44 47 50C40 55 24 55 17 50C10 44 10 29 14 23Z" fill="#8B6F5C" stroke="#34383C" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M18 44Q32 54 46 44C44 51 39 53.5 32 53.5C25 53.5 20 51 18 44Z" fill="#EEDCC8"/>
+  <circle cx="23.5" cy="32.5" r="9.2" fill="#FFF7EA" stroke="#34383C" stroke-width="2.2"/>
+  <circle cx="40.5" cy="32.5" r="9.2" fill="#FFF7EA" stroke="#34383C" stroke-width="2.2"/>
+  <circle cx="24" cy="32.5" r="4.2" fill="#34383C"/>
+  <circle cx="40" cy="32.5" r="4.2" fill="#34383C"/>
+  <circle cx="22.8" cy="31" r="1.4" fill="#FFF"/>
+  <circle cx="38.8" cy="31" r="1.4" fill="#FFF"/>
+  <path d="M29 36.5L32 42.5L35 36.5Q32 35 29 36.5Z" fill="#F2B441" stroke="#34383C" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M25 46.5Q27 48.5 29 46.5M35 46.5Q37 48.5 39 46.5" fill="none" stroke="#8B6F5C" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

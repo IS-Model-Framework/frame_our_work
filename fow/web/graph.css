@@ -728,29 +728,107 @@
   }
 }
 
-@media (max-width: 980px) {
-  .stagebar .zoom-group {
-    display: none;
-  }
+/* A fixed clipping area keeps the cursor anchor independent of the scaled bounds. */
+.studio .viewport,
+[data-structured] .mini-dag-viewport {
+  position: relative;
+  overflow: clip;
+  display: block;
+  padding: 0;
+  min-height: 260px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
 
+.studio .viewport:active,
+[data-structured] .mini-dag-viewport:active {
+  cursor: grabbing;
+}
+
+.studio .extent {
+  display: contents;
+}
+
+[data-structured] .mini-dag-viewport {
+  height: clamp(190px, 26vh, 330px);
+  min-height: 190px;
+}
+
+[data-structured] .spread {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-structured] .mini-stage {
+  cursor: pointer;
+}
+
+[data-structured] .stage-body,
+#struct-feedback,
+#struct-error {
+  overflow-wrap: anywhere;
+}
+
+#struct-feedback {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#struct-error:not([hidden]) {
+  margin-top: 8px;
+  padding: 8px 10px;
+  color: var(--err-fg);
+  background: var(--err-bg);
+  border: 1px solid var(--err-border);
+  border-radius: var(--radius-sm);
+}
+
+.struct-table input[aria-invalid=true] {
+  border-color: var(--err-fg);
+}
+
+.struct-table tr.is-selected,
+[data-structured] .stage.is-selected {
+  background: var(--brand-soft);
+}
+
+[data-structured] .is-upstream,
+.struct-table .is-upstream {
+  --relation: var(--brand);
+}
+
+[data-structured] .is-downstream,
+.struct-table .is-downstream {
+  --relation: var(--mauve-fg);
+}
+
+[data-structured] .stage:is(.is-upstream, .is-downstream),
+.struct-table :is(.is-upstream, .is-downstream) .struct-id-input {
+  border-color: var(--relation);
+}
+
+[data-structured] .stage.is-downstream {
+  border-style: dashed;
+}
+
+[data-structured] .map path:is(.is-upstream, .is-downstream) {
+  stroke: var(--relation);
+  stroke-width: 2.5;
+}
+
+[data-structured] .map path.is-downstream {
+  stroke-dasharray: 5 3;
+}
+
+@media (max-width: 980px) {
   .stagebar > span.stagebar-hint {
     order: 3;
     flex-basis: 100%;
     margin-left: 0;
   }
 
-  .viewport {
-    overflow: visible;
-    cursor: default;
-    padding: 10px;
-  }
-
-  .extent {
-    width: 100% !important;
-    height: auto !important;
-  }
-
-  .map {
+  .mini-dag-box:not([data-structured]) .map {
     position: relative !important;
     top: auto !important;
     left: auto !important;
@@ -762,18 +840,18 @@
     gap: 10px;
   }
 
-  .map > svg {
+  .mini-dag-box:not([data-structured]) .map > svg {
     display: none;
   }
 
-  .stage {
+  .mini-dag-box:not([data-structured]) .stage {
     position: static !important;
     width: 100%;
     height: auto;
     min-height: 92px;
   }
 
-  .stage .dependency {
+  .mini-dag-box:not([data-structured]) .stage .dependency {
     display: block;
     margin-top: 5px;
     font-size: 11px;

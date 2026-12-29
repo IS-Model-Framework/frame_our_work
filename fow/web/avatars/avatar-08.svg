@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="小兔">
+  <rect width="64" height="64" rx="18" fill="#FCE4EC"/>
+  <ellipse cx="22.5" cy="17.5" rx="5.5" ry="12.5" transform="rotate(-8 22.5 17.5)" fill="#FFFDF9" stroke="#34383C" stroke-width="2.3"/>
+  <ellipse cx="41.5" cy="17.5" rx="5.5" ry="12.5" transform="rotate(8 41.5 17.5)" fill="#FFFDF9" stroke="#34383C" stroke-width="2.3"/>
+  <ellipse cx="22.5" cy="18" rx="2.7" ry="8.4" transform="rotate(-8 22.5 18)" fill="#F9B8C8"/>
+  <ellipse cx="41.5" cy="18" rx="2.7" ry="8.4" transform="rotate(8 41.5 18)" fill="#F9B8C8"/>
+  <ellipse cx="32" cy="40" rx="19" ry="16" fill="#FFFDF9" stroke="#34383C" stroke-width="2.4"/>
+  <circle cx="24" cy="38.5" r="2.8" fill="#34383C"/>
+  <circle cx="40" cy="38.5" r="2.8" fill="#34383C"/>
+  <circle cx="23.1" cy="37.5" r="1" fill="#FFF"/>
+  <circle cx="39.1" cy="37.5" r="1" fill="#FFF"/>
+  <ellipse cx="19" cy="43" rx="3.4" ry="1.8" fill="#F9B8C8"/>
+  <ellipse cx="45" cy="43" rx="3.4" ry="1.8" fill="#F9B8C8"/>
+  <path d="M30 41.6Q32 40.2 34 41.6L32 43.6Z" fill="#EE879E"/>
+  <path d="M28.4 45.2Q30.2 47.4 32 44.6Q33.8 47.4 35.6 45.2" fill="none" stroke="#34383C" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import ssl
 import threading
 import time
@@ -13,19 +12,20 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .client_config import DEFAULT_SERVER_URL, FowClientConfig, load_client_config
 from .domain import digest_json, utc_now
 from .sharing import asset_record, work_record
 from .store import FowStore, StoreError
 
+__all__ = ["DEFAULT_SERVER_URL", "FowClientConfig", "RemoteServerError", "RemoteSyncClient"]
+
 
 def default_server_url():
-    value = os.environ.get("FOW_SERVER_URL", "").strip()
-    return value or None
+    return load_client_config().server_url
 
 
 def default_server_ca_file():
-    value = os.environ.get("FOW_SERVER_CA_FILE", "").strip()
-    return value or None
+    return load_client_config().ca_file
 
 
 class RemoteServerError(RuntimeError):
@@ -469,6 +469,7 @@ class DesktopTeam:
         return {"ok": True, "imported": counts}
 
     def dispatch(self, method, path, body):
+        raw_path = path
         path = urlsplit(path).path.rstrip("/")
         with self.lock:
             try:
@@ -485,11 +486,22 @@ class DesktopTeam:
                             authenticated=True,
                             legacyCount=self.legacy_count(),
                         )
-                    health = self.client.request("/health")
+                    try:
+                        health = self.client.request("/health")
+                    except RemoteServerError as exc:
+                        return exc.status, {
+                            "configured": True,
+                            "authenticated": False,
+                            "diagnostic": "network_unreachable",
+                            "error": str(exc),
+                        }
                     return 200, {
                         "configured": True,
                         "authenticated": False,
                         "ready": health["dingtalkConfigured"],
+                        "diagnostic": (
+                            "dingtalk_unconfigured" if not health["dingtalkConfigured"] else "ready"
+                        ),
                     }
                 if not s and method == "POST" and path == "/api/v2/server/login":
                     info = self.client.request("/api/v1/auth/dingtalk/start", {})
@@ -517,6 +529,36 @@ class DesktopTeam:
                 if method == "POST" and path == "/api/v2/server/logout":
                     self.close()
                     return 200, {"ok": True}
+                # Team Bot status/list/activity, creation/version writes, and manual memory refresh are Hub-authoritative.
+                if method == "GET" and (
+                    path == "/api/v2/bots"
+                    or path == "/api/v2/bots/activity"
+                    or path.startswith("/api/v2/bots/")
+                ):
+                    try:
+                        return 200, s.client.request(raw_path, None, s.token)
+                    except RemoteServerError as exc:
+                        return exc.status, {"error": str(exc)}
+                if (
+                    method == "POST"
+                    and path.startswith("/api/v2/bots/")
+                    and path.endswith("/memory/refresh")
+                ):
+                    try:
+                        return 200, s.client.request(path, body or {}, s.token)
+                    except RemoteServerError as exc:
+                        return exc.status, {"error": str(exc)}
+                if method == "POST" and (path == "/api/v2/bots" or path.startswith("/api/v2/bots/")):
+                    parts = path.split("/")
+                    if (
+                        path == "/api/v2/bots"
+                        or (len(parts) == 5 and bool(parts[4]))
+                        or (len(parts) == 6 and bool(parts[4]) and parts[5] == "versions")
+                    ):
+                        try:
+                            return 200, s.client.request(path, body or {}, s.token)
+                        except RemoteServerError as exc:
+                            return exc.status, {"error": str(exc)}
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
                 if method == "POST" and path == "/api/v2/server/share":

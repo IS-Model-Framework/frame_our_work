@@ -20,7 +20,71 @@
 在指定目录进入 `umask 077`，首次从示例创建 `.env`（已有文件不要覆盖）。用 `nohup bash scripts/start_server.sh >>logs/server.log 2>&1 </dev/null &` 启动。停止前核对 `data/server.pid` 对应进程的命令和工作目录，再向该 PID 发 TERM。没有修改系统自启，VM 重启后需重新启动。证书到期前需重新分发公有证书或改用受信域名。备份使用 SQLite 在线 backup API，目标也放在 data 内，不单独复制活动中的主文件。
 
 `GET /health` 仅报告就绪状态；`GET /api/v1/session`、`GET /api/v1/sync/pull?after=0&wait=20`、`POST /api/v1/sync/push` 要求 FOW 会话。登录的 start 和 finish 为 POST；浏览器 GET 回调不返回令牌。登录配对 5 分钟，内存会话 8 小时。验收：两位同组成员、另一组和非成员各一位，核对增量可见、只读、拒绝跨组、退出、过期及撤权。模拟测试不能替代企业实登。
-可选的 `FOW_SKYPILOT_DASHBOARD_URL` 由服务端部署配置提供受认证的 SkyPilot TPU Dashboard 入口。FOW 只将不含凭据、查询参数或片段的 `http(s)` 地址返回给已认证的桌面会话，不代理 Dashboard、不自动登录、不转发凭据；配置为 HTTP 时客户端会明确提示传输未加密，禁止在该地址登录。缺少或不合法配置会返回明确状态，不影响 Kernels 监控。
+可选的 `FOW_SKYPILOT_TEAMS_JSON` 按 `<CorpId>:<teamId>` 为每个团队绑定受认证的 SkyPilot TPU Dashboard 入口，例如 `{"corp:infra":{"enabled":true,"url":"https://sky.example.invalid"}}`。FOW 不接受全局 Dashboard 地址，不接受 HTTP、凭据、查询参数或片段；只有当前钉钉企业和团队的显式绑定、且当前成员拥有 `execute` 权限时才返回 HTTPS 地址。FOW 不代理 Dashboard、不自动登录、不转发凭据；桌面只跳转到 SkyPilot 原生登录页，用户在上游独立输入账号和密码。缺少、停用、未知团队或不合法配置会返回明确状态，不影响 Kernels 监控。
+
+## Ubuntu first deployment
+
+The Hub is a TLS server on the private bind address from `config/.env`; it is not an HTTP server. There is no systemd unit in this release. The startup script runs only from the service root and now stops with an actionable message when `.env`, `tls.crt`, or `tls.key` is missing.
+
+1. Put the release checkout under an IT-managed root, for example `/srv/frame-our-work`, and run the following from that root:
+
+```bash
+python3 --version                 # Python 3.11 or newer
+install -d -m 700 config data logs
+install -m 600 config/.env.example config/.env
+install -m 600 config/members.json.example config/members.json
+```
+
+2. Edit `config/.env` with the real `CorpId`, AppKey, AppSecret, and exact HTTPS callback. Keep `FOW_SERVER_HOST=127.0.0.1` and `FOW_SERVER_PORT=8080` when Nginx is on the same host. Install the Hub certificate and key as `config/tls.crt` and `config/tls.key`; the certificate SAN must match the hostname used by Nginx when it verifies the Hub upstream, and the key must be mode `600`.
+
+3. Replace the placeholder UnionId, CorpId, team, handle, and role in `config/members.json` with the administrator-verified values. The file is required for `dingtalkConfigured=true`; missing or empty members keep the service running but disable the login button.
+
+4. Start and inspect the service from the root:
+
+```bash
+bash scripts/start_server.sh > logs/server.log 2>&1 &
+curl --fail --silent --show-error \
+  --cacert /path/to/fow-hub-ca.pem \
+  --resolve fow.example.invalid:8080:127.0.0.1 \
+  https://fow.example.invalid:8080/health
+```
+
+The expected response is JSON with `ok: true`, `mode: "team"`, `authRequired: true`, and `dingtalkConfigured: true` after all deployment values are present. A `false` value for `dingtalkConfigured` means the Hub is reachable but its login configuration is incomplete; it is not an anonymous fallback.
+
+## Nginx HTTPS gateway
+
+Use the checked-in `server/nginx/fow.conf.example` as the site template. Replace `fow.example.invalid` and the certificate paths before enabling it. The template redirects port 80 to 443 and proxies **all** paths to `https://127.0.0.1:8080`; do not proxy only the callback, because the desktop also needs `/health`, `/api/v1/auth/dingtalk/start`, `/api/v1/auth/dingtalk/finish`, session, and sync paths. `proxy_ssl_verify` remains enabled, and `proxy_ssl_trusted_certificate` must contain the CA that signed `config/tls.crt`. Its access-log format uses `$uri` instead of `$request`, so OAuth query parameters are not written to the access log.
+
+```bash
+install -m 644 server/nginx/fow.conf.example /etc/nginx/sites-available/frame-our-work
+ln -s /etc/nginx/sites-available/frame-our-work /etc/nginx/sites-enabled/frame-our-work
+nginx -t
+systemctl reload nginx
+```
+
+The public certificate on Nginx and the Hub certificate may be different. In either case, the Hub certificate must be trusted by Nginx and contain the value used by `proxy_ssl_name`; never change the upstream to `http://` or disable upstream certificate verification.
+
+## Desktop configuration and OAuth order
+
+The desktop defaults to DingTalk login and `https://fow.frame.infiscale.cn`; it stores the selected mode and endpoint in `%LOCALAPPDATA%\FrameOurWork\client_config.json`. Configure the exact HTTPS origin (no path or query) and, when the company CA is not in the operating system trust store, its CA file:
+
+```powershell
+$env:FOW_SERVER_URL = "https://fow.example.invalid"
+$env:FOW_SERVER_CA_FILE = "C:\ProgramData\FrameOurWork\fow-hub-ca.pem"
+python fow_app.py --login-mode dingtalk --browser
+```
+
+For offline experiments use `python fow_app.py --login-mode local --browser` or select **本地模式** in the login/settings page. The local-only API remains loopback-bound and never accepts a non-local HTTP team URL.
+
+The desktop first calls its local `/api/v2/server/session`; the bridge then calls Hub `GET /health`. After the login button is enabled, it calls Hub `POST /api/v1/auth/dingtalk/start`, opens the returned official `https://login.dingtalk.com/oauth2/auth?...` URL, and waits for DingTalk to call the registered `GET /api/v1/auth/dingtalk/callback` with `state` and `authCode`. The desktop polls Hub `POST /api/v1/auth/dingtalk/finish` until the five-minute pairing expires; only then does it create the authenticated team session and start sync.
+
+For a clean acceptance, verify the public endpoint with a strict client before opening the desktop:
+
+```bash
+curl --fail --silent --show-error --max-redirs 0 \
+  --cacert /path/to/public-or-company-ca.pem \
+  https://fow.example.invalid/health
+```
 
 ## Run observability API
 

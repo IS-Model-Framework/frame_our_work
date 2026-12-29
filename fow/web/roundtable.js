@@ -405,6 +405,15 @@ function hydrateRunLivePanels(w) {
  * Dual-Driven Template Studio Builders (Prompt-Driven + Structured Builder)
  * ---------------------------------------------------------------------- */
 
+function structuredStateFromEntry(entry) {
+  return {
+    name: entry.label || "",
+    domain: entry.domain || "通用",
+    note: entry.note || "",
+    bots: (entry.bots || []).map((b) => ({ ...b, dependsOn: [...b.dependsOn] })),
+  };
+}
+
 function ensureStructuredBuilderState() {
   if (!ui.structuredTpl) {
     const bots = ui.bots || [];
@@ -427,7 +436,7 @@ function ensureStructuredBuilderState() {
   return ui.structuredTpl;
 }
 
-function renderMiniAutoDagPreview(botInstances, title = "实时拓扑预览") {
+function renderMiniAutoDagPreview(botInstances, title = "实时拓扑预览", editable = false) {
   if (!botInstances?.length) {
     return '<div class="event-empty">请先添加至少一个 Bot 以生成拓扑图。</div>';
   }
@@ -451,17 +460,22 @@ function renderMiniAutoDagPreview(botInstances, title = "实时拓扑预览") {
   const edgeSvg = edges
     .map(([i, j]) => {
       const conn = autoDagEdgePath(i, j, layout);
-      return `<path d="${conn.d}" class="blueprint ${conn.cls}" marker-end="url(#arr-mini)"/>`;
+      return `<path d="${conn.d}" data-from="${i}" data-to="${j}" class="blueprint ${conn.cls}" marker-end="url(#arr-mini)"/>`;
     })
     .join("");
 
-  return `<div class="mini-dag-box">
+  return `<div class="mini-dag-box" ${editable ? "data-structured" : ""}>
     <div class="spread" style="margin-bottom:8px">
       <strong>${icon("fork")} ${esc(title)}</strong>
       <small>${nodes.length} 个 Bot · ${edges.length} 条固定依赖边${layout.hasCycle ? ' · <b class="bad">检测到循环依赖</b>' : ""}</small>
+      ${editable ? `<div class="zoom-group">
+        <button type="button" data-zoom="-1" aria-label="缩小预览">−</button>
+        <button type="button" data-zoom="0">适应</button>
+        <button type="button" data-zoom="1" aria-label="放大预览">+</button>
+      </div>` : ""}
     </div>
     <div class="viewport mini-dag-viewport">
-      <div class="map" style="position:relative;width:${layout.width}px;height:${layout.height}px">
+      <div class="map" style="${editable ? "" : "position:relative;"}width:${layout.width}px;height:${layout.height}px">
         <svg viewBox="0 0 ${layout.width} ${layout.height}" aria-hidden="true">
           <defs><marker id="arr-mini" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><polygon points="0 0,6 3,0 6" fill="var(--border-strong)"/></marker></defs>
           ${edgeSvg}
@@ -470,11 +484,13 @@ function renderMiniAutoDagPreview(botInstances, title = "实时拓扑预览") {
           .map((n, i) => {
             const [x, y] = layout.points[i];
             const isCode = n.execution_mode === "code_only";
-            return `<div class="stage blueprint mini-stage" style="left:${x}px;top:${y}px">
-              <span class="stage-head"><span class="stage-num">${String(i + 1).padStart(2, "0")}</span>${icon(isCode ? "code" : "bot")}<b>${esc(n.name)}</b><em>v${n.version}</em></span>
-              <span class="stage-body">${esc(n.id)} · ${isCode ? "强代码约束" : "Agent 驱动"}</span>
+            const tag = editable ? "button" : "div";
+            const action = editable ? `type="button" data-struct-node="${i}" aria-label="编辑 ${esc(n.id)} · ${esc(n.name)}"` : "";
+            return `<${tag} ${action} class="stage blueprint mini-stage" style="left:${x}px;top:${y}px">
+              <span class="stage-head"><span class="stage-num">${String(i + 1).padStart(2, "0")}</span>${editable && typeof dagBotIcon === "function" ? dagBotIcon(botInstances[i], isCode) : icon(isCode ? "code" : "bot")}<b>${esc(n.name)}</b><em>v${n.version}</em></span>
+              <span class="stage-body" title="${esc(n.id)}">${esc(n.id)} · ${isCode ? "强代码约束" : "Agent 驱动"}</span>
               <span class="stage-foot">${icon("gate")}<small>${esc(gateModeLabel(n.gateMode))}</small><i>${n.dependsOn.length ? "依赖 " + n.dependsOn.length : "起点"}</i></span>
-            </div>`;
+            </${tag}>`;
           })
           .join("")}
       </div>
@@ -557,7 +573,9 @@ function renderStructuredTemplateBuilder() {
       <label>模板备注<input id="struct-tpl-note" maxlength="300" placeholder="记录拓扑设计说明" value="${esc(state.note)}"></label>
     </div>
 
-    ${renderMiniAutoDagPreview(state.bots, "实时自动布局 DAG 预览")}
+    ${renderMiniAutoDagPreview(state.bots, "实时自动布局 DAG 预览", true)}
+    <div id="struct-feedback" role="status" aria-live="polite"></div>
+    <div id="struct-error" role="alert" tabindex="-1" hidden></div>
 
     <div class="struct-add-bar">
       <label style="margin:0;flex:1;min-width:220px">从 Bot 库添加成员
@@ -574,8 +592,8 @@ function renderStructuredTemplateBuilder() {
         <tbody>
           ${state.bots
             .map(
-              (row, idx) => `<tr>
-                <td><input class="struct-id-input" data-struct-idx="${idx}" data-struct-field="id" value="${esc(row.id)}"></td>
+              (row, idx) => `<tr data-struct-row="${idx}">
+                <td><input class="struct-id-input" aria-label="第 ${idx + 1} 行实例 ID" data-struct-idx="${idx}" data-struct-field="id" value="${esc(row.editId ?? row.id)}"></td>
                 <td><b>${esc(row.name)}</b><small>${esc(row.botId)} · v${row.version}</small></td>
                 <td>${botModeBadge(row.execution_mode)}</td>
                 <td>
@@ -592,7 +610,7 @@ function renderStructuredTemplateBuilder() {
                   </div>
                 </td>
                 <td>
-                  <select data-struct-idx="${idx}" data-struct-field="gateMode">
+                  <select aria-label="第 ${idx + 1} 行人工门禁" data-struct-idx="${idx}" data-struct-field="gateMode">
                     ${Object.entries(GATE_MODE_LABELS)
                       .map(([k, v]) => choiceOption(k, v, row.gateMode))
                       .join("")}

@@ -1,16 +1,26 @@
+import json
 import ssl
 
 import pytest
 
+from fow.client_config import DEFAULT_SERVER_URL, FowClientConfig
 from fow.remote import RemoteSyncClient, default_server_ca_file, default_server_url
 from server.fow_server import Hub, Problem, key
 
 
-def test_missing_team_configuration_keeps_local_mode(monkeypatch):
+def test_default_team_configuration_is_dingtalk(monkeypatch, tmp_path):
     monkeypatch.delenv("FOW_SERVER_URL", raising=False)
     monkeypatch.delenv("FOW_SERVER_CA_FILE", raising=False)
-    assert default_server_url() is None
+    monkeypatch.delenv("FOW_LOGIN_MODE", raising=False)
+    monkeypatch.setenv("FOW_CLIENT_CONFIG", str(tmp_path / "client_config.json"))
+    assert default_server_url() == DEFAULT_SERVER_URL
     assert default_server_ca_file() is None
+
+
+def test_explicit_local_configuration_is_available(tmp_path):
+    config = FowClientConfig("local", DEFAULT_SERVER_URL, None)
+    config.save(tmp_path / "client_config.json")
+    assert json.loads((tmp_path / "client_config.json").read_text())["login_mode"] == "local"
 
 
 def test_external_ca_keeps_strict_https_verification(tmp_path, monkeypatch):
@@ -87,5 +97,39 @@ def test_dingtalk_membership_and_permission_revocation_are_server_side(tmp_path)
         with pytest.raises(Problem) as revoked:
             hub.principal(token)
         assert revoked.value.status == 403
+    finally:
+        hub.db.close()
+
+
+def test_explicit_empty_permissions_are_denied_and_team_binding_is_returned(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {"DINGTALK_CORP_ID": "corp"},
+        {
+            "uid-empty": {
+                "corpId": "corp",
+                "teamId": "infra",
+                "handle": "empty",
+                "role": "author",
+                "permissions": [],
+            },
+            "uid-invalid": {
+                "corpId": "corp",
+                "team": "infra",
+                "handle": "invalid",
+                "role": "author",
+                "permissions": ["not-a-permission"],
+            },
+        },
+    )
+    try:
+        principal = hub.member("uid-empty")
+        assert principal["corpId"] == "corp"
+        assert principal["teamId"] == principal["team"] == "infra"
+        assert principal["permissions"] == []
+        assert not hub.can(principal, "edit")
+        with pytest.raises(Problem) as invalid:
+            hub.member("uid-invalid")
+        assert invalid.value.status == 403
     finally:
         hub.db.close()

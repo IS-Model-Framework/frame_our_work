@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="蓝鲸">
+  <rect width="64" height="64" rx="18" fill="#D8F0F2"/>
+  <path d="M32 19V11M32 13Q28 8 24 11M32 13Q36 8 40 11" fill="none" stroke="#53A8D8" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M12 37C12 24 21 19 32 19C43 19 52 24 52 37C52 47 44 53 32 53C20 53 12 47 12 37Z" fill="#5CA4D8" stroke="#34383C" stroke-width="2.4"/>
+  <path d="M14 42Q32 39 50 42C47 49.5 40 53 32 53C24 53 17 49.5 14 42Z" fill="#EBF6FC"/>
+  <path d="M14 42C17 49.5 24 53 32 53C40 53 47 49.5 50 42" fill="none" stroke="#34383C" stroke-width="2.3"/>
+  <circle cx="22.5" cy="34.5" r="2.9" fill="#34383C"/>
+  <circle cx="41.5" cy="34.5" r="2.9" fill="#34383C"/>
+  <circle cx="21.6" cy="33.5" r="1" fill="#FFF"/>
+  <circle cx="40.6" cy="33.5" r="1" fill="#FFF"/>
+  <ellipse cx="18.5" cy="39" rx="2.9" ry="1.5" fill="#F2A4AE"/>
+  <ellipse cx="45.5" cy="39" rx="2.9" ry="1.5" fill="#F2A4AE"/>
+  <path d="M26 42.5Q32 46.5 38 42.5" fill="none" stroke="#34383C" stroke-width="1.9" stroke-linecap="round"/>
+</svg>

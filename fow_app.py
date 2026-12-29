@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import sys
 import threading
@@ -8,8 +9,10 @@ import webbrowser
 from pathlib import Path
 
 import fow
-from fow.remote import RemoteSyncClient, default_server_ca_file, default_server_url
+from fow.client_config import FowClientConfig, load_client_config
 from fow.store import FowStore
+
+WINDOW_APP_USER_MODEL_ID = "FrameOurWork.Workbench.Calico"
 
 
 def asset_root():
@@ -28,6 +31,41 @@ def bundled_icon() -> Path:
     return next((candidate for candidate in candidates if candidate.exists()), candidates[-1])
 
 
+def set_windows_app_user_model_id() -> None:
+    if os.name == "nt":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            WINDOW_APP_USER_MODEL_ID
+        )
+
+
+def set_windows_window_icon(window, icon_path: Path) -> None:
+    """Set the Win32 class and window icons after pywebview creates the HWND."""
+    if os.name != "nt" or not icon_path.exists():
+        return
+    native = getattr(window, "native", None)
+    handle = getattr(native, "Handle", None)
+    if handle is None:
+        return
+    hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle.ToInt32())
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+    ]
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.SendMessageW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p
+    ]
+    user32.SendMessageW.restype = ctypes.c_void_p
+    user32.SetClassLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    user32.SetClassLongPtrW.restype = ctypes.c_void_p
+    icon = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x10 | 0x40)
+    if icon:
+        for class_icon in (-14, -34):
+            user32.SetClassLongPtrW(hwnd, class_icon, icon)
+        for icon_size in (0, 1):
+            user32.SendMessageW(hwnd, 0x0080, icon_size, icon)
+
+
 def main():
     # Keep this standalone process single-threaded inside BLAS for reproducible trials.
     for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
@@ -44,13 +82,16 @@ def main():
     )
     parser.add_argument(
         "--server-url",
-        default=default_server_url(),
-        help="optional HTTPS team server URL; omitted means local-only mode",
+        help="HTTPS team server URL; defaults to the saved client configuration",
     )
     parser.add_argument(
         "--server-ca-file",
-        default=default_server_ca_file(),
         help="optional external CA bundle for the HTTPS team server",
+    )
+    parser.add_argument(
+        "--login-mode",
+        choices=("dingtalk", "local"),
+        help="login mode override; dingtalk is the default",
     )
     parser.add_argument("--no-server", action="store_true", help="disable team server sync")
     parser.add_argument("--port", type=int)
@@ -61,8 +102,21 @@ def main():
     )
     parser.add_argument("--db", type=Path, default=home / "work.db")
     args = parser.parse_args()
+    try:
+        client_config = load_client_config()
+        if args.login_mode or args.server_url is not None or args.server_ca_file is not None:
+            client_config = FowClientConfig(
+                args.login_mode or client_config.login_mode,
+                args.server_url or client_config.server_url,
+                args.server_ca_file if args.server_ca_file is not None else client_config.ca_file,
+            )
+        if args.no_server:
+            client_config = FowClientConfig("local", client_config.server_url, client_config.ca_file)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     desktop = not (args.browser or args.no_browser)
     if desktop:
+        set_windows_app_user_model_id()
         try:
             import webview
         except ImportError:
@@ -70,19 +124,12 @@ def main():
     args.db.parent.mkdir(parents=True, exist_ok=True)
     port = args.port if args.port is not None else (0 if desktop else 4174)
     store = FowStore(args.db)
-    if args.no_server or not args.server_url:
-        remote = None
-    else:
-        try:
-            remote = RemoteSyncClient(args.server_url, args.server_ca_file)
-        except ValueError as exc:
-            parser.error(str(exc))
     server = serve(
         store,
         port=port,
         static_root=asset_root(),
         model=args.ollama_model,
-        remote=remote,
+        client_config=client_config,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -91,20 +138,16 @@ def main():
     try:
         if desktop:
             # WebView2 opens a native Save As dialog for JSON exports.
-            if os.name == "nt":
-                import ctypes
-
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                    "FrameOurWork.Workbench"
-                )
             webview.settings["ALLOW_DOWNLOADS"] = True
             webview.create_window(
-                "Frame Our Work · 优化工作台 0.11",
+                "Frame Our Work 0.12",
                 url,
                 width=1380,
                 height=900,
                 min_size=(840, 620),
             )
+            window = webview.windows[0]
+            window.events.shown += lambda: set_windows_window_icon(window, bundled_icon())
             webview.start(icon=str(bundled_icon()))
         else:
             if args.browser:

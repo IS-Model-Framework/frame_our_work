@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def utc_now() -> str:
@@ -60,6 +62,8 @@ class ExecutionMode(StrEnum):
 
 
 ACCEPTANCE_MODES = {"none", "before_start", "after_finish", "both"}
+_AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
+_CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 
 
 def _value(data: Mapping[str, Any], camel: str, snake: str, default=None):
@@ -99,6 +103,13 @@ class BotDefinition:
     )
     metrics_schema: Mapping[str, Any] = field(default_factory=dict)
     artifacts_schema: Mapping[str, Any] = field(default_factory=dict)
+    avatar_id: str = "avatar-01"
+    memory_refresh_time: str | None = None
+    memory_refresh_timezone: str | None = None
+    owner_id: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+    can_edit: bool = False
 
     def __post_init__(self):
         if (
@@ -125,6 +136,34 @@ class BotDefinition:
         gate_mode = self.acceptance_gate.get("mode", "none")
         if gate_mode not in ACCEPTANCE_MODES:
             raise ValueError(f"unsupported acceptance gate mode: {gate_mode}")
+        if not isinstance(self.avatar_id, str) or not _AVATAR_ID.fullmatch(self.avatar_id):
+            raise ValueError("avatar_id must be avatar-01 through avatar-20")
+        if self.memory_refresh_time is not None and (
+            not isinstance(self.memory_refresh_time, str)
+            or not _CLOCK_TIME.fullmatch(self.memory_refresh_time)
+        ):
+            raise ValueError("memory_refresh_time must be HH:MM or null")
+        if self.memory_refresh_timezone is not None:
+            if not isinstance(self.memory_refresh_timezone, str) or not self.memory_refresh_timezone.strip():
+                raise ValueError("memory_refresh_timezone must be an IANA timezone")
+            try:
+                ZoneInfo(self.memory_refresh_timezone)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError("memory_refresh_timezone must be an IANA timezone") from exc
+        if self.memory_refresh_time is not None and self.memory_refresh_timezone is None:
+            raise ValueError("memory_refresh_timezone is required when memory refresh is enabled")
+        if type(self.can_edit) is not bool:
+            raise ValueError("can_edit must be a boolean")
+        for value, name in ((self.owner_id, "owner_id"), (self.created_by, "created_by")):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string or null")
+        if self.created_at is not None:
+            if not isinstance(self.created_at, str):
+                raise ValueError("created_at must be an ISO timestamp or null")
+            try:
+                datetime.fromisoformat(self.created_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("created_at must be an ISO timestamp or null") from exc
 
     @property
     def runtime(self) -> dict[str, str | None]:
@@ -134,10 +173,18 @@ class BotDefinition:
             "reasoningEffort": self.reasoning_effort,
         }
 
+    @property
+    def memory_refresh_enabled(self) -> bool:
+        return self.memory_refresh_time is not None
+
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "BotDefinition":
+    def from_dict(cls, data: Mapping[str, Any], *, trusted_metadata: bool = False) -> "BotDefinition":
         mode = _value(data, "executionMode", "execution_mode", ExecutionMode.AGENT.value)
         runtime = data.get("runtime", {})
+        metadata = data if trusted_metadata else {}
+        can_edit = _value(metadata, "canEdit", "can_edit", metadata.get("editable", False))
+        if type(can_edit) is not bool:
+            raise ValueError("can_edit must be a boolean")
         return cls(
             bot_id=_value(data, "botId", "bot_id"),
             version=int(data["version"]),
@@ -167,7 +214,21 @@ class BotDefinition:
             acceptance_gate=_value(data, "acceptanceGate", "acceptance_gate", {"mode": "none"}),
             metrics_schema=_value(data, "metricsSchema", "metrics_schema", {}),
             artifacts_schema=_value(data, "artifactsSchema", "artifacts_schema", {}),
+            avatar_id=_value(data, "avatar", "avatar_id", data.get("avatarId", "avatar-01")),
+            memory_refresh_time=_value(data, "memoryRefreshTime", "memory_refresh_time"),
+            memory_refresh_timezone=_value(
+                data, "memoryRefreshTimezone", "memory_refresh_timezone"
+            ),
+            owner_id=_value(metadata, "owner", "owner_id", metadata.get("ownerId")),
+            created_by=_value(metadata, "createdBy", "created_by"),
+            created_at=_value(metadata, "createdAt", "created_at"),
+            can_edit=can_edit,
         )
+
+    @classmethod
+    def from_server_dict(cls, data: Mapping[str, Any]) -> "BotDefinition":
+        """Parse a trusted server projection, including owner and edit metadata."""
+        return cls.from_dict(data, trusted_metadata=True)
 
     @classmethod
     def from_legacy_node(cls, node: Mapping[str, Any]) -> "BotDefinition":
@@ -229,6 +290,22 @@ class BotDefinition:
             "acceptanceGate": dict(self.acceptance_gate),
             "metricsSchema": dict(self.metrics_schema),
             "artifactsSchema": dict(self.artifacts_schema),
+            "avatar": self.avatar_id,
+            "avatarId": self.avatar_id,
+            "avatar_id": self.avatar_id,
+            "memory_refresh_time": self.memory_refresh_time,
+            "memory_refresh_timezone": self.memory_refresh_timezone,
+            "memoryRefreshTime": self.memory_refresh_time,
+            "memoryRefreshTimezone": self.memory_refresh_timezone,
+            "owner": self.owner_id,
+            "owner_id": self.owner_id,
+            "createdBy": self.created_by,
+            "created_by": self.created_by,
+            "createdAt": self.created_at,
+            "created_at": self.created_at,
+            "canEdit": self.can_edit,
+            "can_edit": self.can_edit,
+            "editable": self.can_edit,
         }
 
 

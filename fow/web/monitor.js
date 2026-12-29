@@ -519,7 +519,11 @@ function renderOptimizationSummaryCard(w, bestPair = null) {
 }
 
 async function loadMonitorData() {
-  ui.compareData = await api("/runs/compare");
+  const [cmp] = await Promise.all([
+    api("/runs/compare"),
+    typeof loadBotsData === "function" ? loadBotsData().catch(() => {}) : Promise.resolve(),
+  ]);
+  ui.compareData = cmp;
   const runs = ui.compareData?.runs || [];
   if (!ui.monitorRunId && runs.length) {
     ui.monitorRunId = runs[0].work_id;
@@ -529,42 +533,116 @@ async function loadMonitorData() {
   }
 }
 
-async function loadSkyDashboard() {
+const skyPanelActive = () => ui.view === "monitor" && ui.monitorPanel === "skypilot";
+const skyScope = (p = ui.team?.principal) =>
+  JSON.stringify([
+    ui.devMode, ui.serverSession?.configured, ui.serverSession?.authenticated,
+    p?.corpId, p?.teamId, p?.team, p?.member, p?.handle, p?.role, p?.permissions,
+  ]);
+
+function skyTarget(raw) {
+  if (typeof raw !== "string" || /[\s\\?#\x00-\x1f\x7f]/.test(raw)) return null;
+  const authority = /^https?:\/\/([^/]+)/i.exec(raw)?.[1];
+  if (!authority || authority.includes("@") || (authority.includes(":") && !/:\d+$/.test(authority))) return null;
   try {
-    ui.skyDashboard = await api("/skypilot/dashboard");
-  } catch (error) {
-    ui.skyDashboard = {
-      configured: false,
-      reason: error.status === 403 ? "forbidden" : "unavailable",
-      error: error.message,
-    };
+    const url = new URL(raw);
+    if (!url.hostname || url.username || url.password || url.search || url.hash) return null;
+    return url;
+  } catch {
+    return null;
   }
 }
 
+function clearSkyDashboard() {
+  ui.skyDashboard = null;
+}
+
+function blockSkyDashboard(reason) {
+  clearSkyDashboard();
+  if (!skyPanelActive()) return;
+  ui.skyDashboard = { scope: skyScope(), reason };
+  render();
+  if (document.activeElement === document.body) $(".sky-panel [role=status]")?.focus();
+}
+
+async function loadSkyDashboard(target = null) {
+  const previous = ui.skyDashboard;
+  clearSkyDashboard();
+  if (!skyPanelActive()) return;
+  if (ui.devMode || !ui.serverSession?.configured) return blockSkyDashboard("server_only");
+  if (!ui.serverSession.authenticated || !ui.team?.principal || ui.busyScopes.has("signout")) {
+    return blockSkyDashboard("login");
+  }
+
+  const state = { scope: skyScope(), pending: true };
+  ui.skyDashboard = state;
+  const current = () => ui.skyDashboard === state && skyPanelActive() && skyScope() === state.scope;
+  render();
+  try {
+    const data = await api("/skypilot/dashboard");
+    if (!current()) return;
+    if (data?.configured === false) return blockSkyDashboard(data.reason || "missing");
+    const url = data?.configured === true && skyTarget(data.url);
+    if (!url) return blockSkyDashboard("invalid");
+    if (url.protocol !== "https:") return blockSkyDashboard("insecure");
+
+    const session = await api("/server/session");
+    if (!current()) return;
+    if (!session.configured || !session.authenticated) return blockSkyDashboard("login");
+    if (!session.principal || skyScope(session.principal) !== state.scope) return blockSkyDashboard("changed");
+    state.pending = false;
+    if (target && previous?.scope === state.scope && !previous.pending && !previous.reason) {
+      if (target === "_blank" && !navigator.userActivation?.isActive) {
+        state.notice = "核验耗时较长，请再次点击打开。";
+      } else {
+        const link = document.createElement("a");
+        link.href = url.href;
+        link.target = target;
+        link.rel = "noopener noreferrer";
+        link.click();
+        if (target === "_blank") state.notice = "如果新窗口未打开，请检查浏览器的弹窗设置。";
+      }
+    }
+    render();
+    if (target && document.activeElement === document.body) $(".sky-open")?.focus();
+  } catch (error) {
+    if (!current()) return;
+    blockSkyDashboard(error.status === 401 ? "login" : error.status === 403 ? "forbidden" : "unavailable");
+  }
+}
+
+window.addEventListener("pagehide", clearSkyDashboard);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted && skyPanelActive()) loadSkyDashboard();
+});
+
 function skyPilotDashboardPanel() {
   const info = ui.skyDashboard;
-  if (!info) {
-    return `<section class="compare-section sky-panel" aria-live="polite"><div class="monitor-panel-loading">正在读取部署配置…</div></section>`;
+  if (!info || info.pending || info.scope !== skyScope()) {
+    return `<section class="compare-section sky-panel"><div class="monitor-panel-loading" role="status">正在核验当前团队的 SkyPilot 访问权限…</div></section>`;
   }
-  if (!info.configured) {
-    const title = info.reason === "forbidden"
-      ? "当前用户没有 SkyPilot 入口权限"
-      : info.reason === "invalid"
-        ? "SkyPilot 面板地址配置无效"
-        : "尚未配置 SkyPilot TPU Dashboard";
-    const detail = info.reason === "invalid"
-      ? "请由服务端部署配置提供不含凭据、查询参数或片段的 http(s) 地址。"
-      : info.reason === "forbidden"
-        ? "服务端要求钉钉用户具备执行权限；登录本身不授予 SkyPilot 权限。"
-      : info.reason === "unavailable"
-        ? `无法读取服务端配置：${esc(info.error || "本机服务暂时不可用")}`
-        : "请联系部署管理员设置 FOW_SKYPILOT_DASHBOARD_URL。FOW 不会在浏览器中保存或转发凭据。";
-    return `<section class="compare-section sky-panel" role="status"><div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">只读入口</span></div><div class="await"><h3>${title}</h3><p>${detail}</p></div></section>`;
+  if (info.reason) {
+    const messages = {
+      server_only: ["本地模式不提供 SkyPilot 入口", "请连接团队服务器并登录。"],
+      login: ["尚未登录或会话已过期", "请重新登录 FOW 后再试。"],
+      changed: ["团队会话已切换", "请重新加载工作台，确认当前团队后再试。"],
+      forbidden: ["当前用户没有 SkyPilot 入口权限", "请联系团队管理员确认成员资格和执行权限。"],
+      missing: ["当前团队尚未配置 SkyPilot 入口", "请联系管理员为当前团队配置 Dashboard 地址。"],
+      disabled: ["当前团队已停用 SkyPilot 入口", "如需访问，请联系团队管理员。"],
+      insecure: ["HTTP 传输未加密，已阻止打开", "请勿在此地址登录。请联系 IT 提供可信的 HTTPS 入口。"],
+      invalid: ["SkyPilot 面板地址配置无效", "请管理员检查地址，确保使用 HTTPS，且不含凭据、查询参数或片段。"],
+      unavailable: ["无法核验 SkyPilot 访问权限", "请检查团队服务器连接后点击“刷新监控”。"],
+    };
+    const [title, detail] = Object.hasOwn(messages, info.reason) ? messages[info.reason] : messages.unavailable;
+    return `<section class="compare-section sky-panel"><div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">只读入口</span></div><div class="await" role="status" tabindex="-1"><h3>${title}</h3><p>${detail}</p></div></section>`;
   }
-  const warning = info.transportSecure
-    ? "已通过 HTTPS 打开；上游登录仍由 SkyPilot Dashboard 负责。"
-    : "当前为 HTTP，传输未加密。请勿在此地址登录或发送凭据。";
-  return `<section class="compare-section sky-panel" aria-label="SkyPilot TPU Dashboard 只读入口"><div class="sky-panel-title"><div><h2>${icon("monitor")}SkyPilot TPU</h2><p class="sub">服务端按已验证钉钉用户的执行权限提供入口；FOW 不嵌入、不代理、不自动登录。</p></div><span class="meta-chip">${info.transportSecure ? "HTTPS" : "HTTP · 未加密"}</span></div><div class="sky-dashboard-notice"><span>${icon(info.transportSecure ? "check" : "warning")}${warning}</span><span>FOW 会话权限与 SkyPilot 上游认证边界分别生效，登录不等于 SkyPilot 免登录。</span></div><div class="actions"><a class="primary sky-open" href="${esc(info.url)}" target="_blank" rel="noopener noreferrer">${icon("right")}在新窗口打开 Dashboard</a></div></section>`;
+  const fallback = info.notice && !window.chrome?.webview
+    ? `<button type="button" data-action="open-sky-here">重新核验并在当前页打开</button>` : "";
+  return `<section class="compare-section sky-panel" aria-label="SkyPilot TPU Dashboard 只读入口">
+    <div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">HTTPS</span></div>
+    <div class="sky-dashboard-notice"><span>${icon("check")}SkyPilot 需要独立登录。请确认网址可信后，在 SkyPilot 登录页输入自己的账号和密码。</span><span>FOW 仅核验团队入口权限，不收集或保存 SkyPilot 密码，也不向上游转发身份或凭据。</span></div>
+    <div class="actions"><button type="button" class="primary sky-open" data-action="check-sky-dashboard">${icon("right")}核验权限并在新窗口打开 Dashboard</button>${fallback}</div>
+    ${info.notice ? `<p class="sub" role="status">${esc(info.notice)}</p>` : ""}</section>`;
 }
 
 function monitorCenterView() {
@@ -600,22 +678,37 @@ function monitorCenterView() {
   const roofDisplay = (v) => (Number.isFinite(v) ? `${fmt(v, 2)}%` : "—");
   const timeDisplay = (v) => (Number.isFinite(v) ? ms(v) : "—");
 
+  const panel = ui.monitorPanel || "kernels";
+  const headingTitle =
+    panel === "bots"
+      ? "Bot 监控总览"
+      : panel === "skypilot"
+        ? "SkyPilot TPU"
+        : "Kernels 优化总览";
+  const headingSub =
+    panel === "bots"
+      ? "实时俯瞰全部 Bot 的协作唤起拓扑、工作状态、记忆刷新计划与近期请求摘要。"
+      : panel === "skypilot"
+        ? "查看部署配置提供的 SkyPilot TPU Dashboard 入口。该入口只读，不在 FOW 内嵌或代理上游页面。"
+        : "聚焦端到端时间、Roofline 达成率、与 Baseline 比值、缩略版优化思路与产物浏览，支持按 Kernel / Shape / Dtype / 硬件分组跨 Run 对比。";
+
   return `<section class="page monitor-center">
     <div class="heading">
       <div>
-        <h1>监控中心 · ${ui.monitorPanel === "skypilot" ? "SkyPilot TPU" : "Kernels 优化总览"}</h1>
-        <p class="sub">${ui.monitorPanel === "skypilot" ? "查看部署配置提供的 SkyPilot TPU Dashboard 入口。该入口只读，不在 FOW 内嵌或代理上游页面。" : "聚焦端到端时间、Roofline 达成率、与 Baseline 比值、缩略版优化思路与产物浏览，支持按 Kernel / Shape / Dtype / 硬件分组跨 Run 对比。"}</p>
+        <h1>监控中心 · ${headingTitle}</h1>
+        <p class="sub">${headingSub}</p>
       </div>
       <div class="actions">
         <button type="button" class="plain" data-action="refresh-monitor">${icon("refresh")}刷新监控</button>
-        ${selectedWork ? `<button type="button" class="primary" data-id="${esc(selectedWork.work_id)}">${icon("right")}打开选中任务</button>` : ""}
+        ${panel === "kernels" && selectedWork ? `<button type="button" class="primary" data-id="${esc(selectedWork.work_id)}">${icon("right")}打开选中任务</button>` : ""}
       </div>
     </div>
     <div class="monitor-tabs" role="tablist" aria-label="监控类型">
-      <button type="button" class="filter-pill ${ui.monitorPanel !== "skypilot" ? "active" : ""}" data-monitor-panel="kernels" role="tab" aria-selected="${ui.monitorPanel !== "skypilot"}">${icon("chart")}Kernels 监控</button>
-      <button type="button" class="filter-pill ${ui.monitorPanel === "skypilot" ? "active" : ""}" data-monitor-panel="skypilot" role="tab" aria-selected="${ui.monitorPanel === "skypilot"}">${icon("monitor")}SkyPilot TPU</button>
+      <button type="button" class="filter-pill ${panel === "bots" ? "active" : ""}" data-monitor-panel="bots" role="tab" aria-selected="${panel === "bots"}">${icon("bot")}Bot 监控总览</button>
+      <button type="button" class="filter-pill ${panel === "kernels" ? "active" : ""}" data-monitor-panel="kernels" role="tab" aria-selected="${panel === "kernels"}">${icon("chart")}Kernels 监控</button>
+      <button type="button" class="filter-pill ${panel === "skypilot" ? "active" : ""}" data-monitor-panel="skypilot" role="tab" aria-selected="${panel === "skypilot"}">${icon("monitor")}SkyPilot TPU</button>
     </div>
-    ${ui.monitorPanel === "skypilot" ? skyPilotDashboardPanel() : `
+    ${panel === "bots" ? (typeof window.botMonitorPanelView === "function" ? window.botMonitorPanelView() : "") : panel === "skypilot" ? skyPilotDashboardPanel() : `
     ${stats([
       [
         "1 · 端到端 / 主核时间",

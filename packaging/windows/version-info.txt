@@ -16,11 +16,11 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'Frame Our Work'),
         StringStruct('FileDescription', 'Frame Our Work desktop workbench'),
-        StringStruct('FileVersion', '0.11.0'),
+        StringStruct('FileVersion', '0.11.0-local-20261229-a878ba05'),
         StringStruct('InternalName', 'frame-our-work'),
         StringStruct('OriginalFilename', 'frame-our-work.exe'),
         StringStruct('ProductName', 'Frame Our Work'),
-        StringStruct('ProductVersion', '0.11.0'),
+        StringStruct('ProductVersion', '0.11.0-local-20261229-a878ba05'),
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
