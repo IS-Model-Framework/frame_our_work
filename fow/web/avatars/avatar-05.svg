@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="柯基">
+  <rect width="64" height="64" rx="18" fill="#FDF0CC"/>
+  <path d="M14 28C10 17 12 8 18 9C23 10 26 17 27 21Q32 19.5 37 21C38 17 41 10 46 9C52 8 54 17 50 28C54 35 53 46 46 50C39 54.5 25 54.5 18 50C11 46 10 35 14 28Z" fill="#E99A4C" stroke="#34383C" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M16 23C14 16 15 12 18.5 12.5C21 13 23 17.5 24 21Z" fill="#F6B8AE"/>
+  <path d="M48 23C50 16 49 12 45.5 12.5C43 13 41 17.5 40 21Z" fill="#F6B8AE"/>
+  <path d="M28 21H36L35 34C41 34 47 38 46 46C41 52 23 52 18 46C17 38 23 34 29 34Z" fill="#FFF9EE"/>
+  <circle cx="22.5" cy="34" r="3" fill="#34383C"/>
+  <circle cx="41.5" cy="34" r="3" fill="#34383C"/>
+  <circle cx="21.6" cy="32.9" r="1" fill="#FFF"/>
+  <circle cx="40.6" cy="32.9" r="1" fill="#FFF"/>
+  <ellipse cx="32" cy="39.5" rx="3.4" ry="2.4" fill="#34383C"/>
+  <path d="M27.5 43.5Q30 46 32 43Q34 46 36.5 43.5" fill="none" stroke="#34383C" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M30 44.5Q32 49.5 34 44.5Z" fill="#F28A98"/>
+</svg>

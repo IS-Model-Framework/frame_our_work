@@ -880,6 +880,13 @@ function hydrateStageInspector() {
   if ($("#skill-ref")) $("#skill-ref").onchange = refreshStage;
 }
 
+function dagBotIcon(stage, codeOnly) {
+  const bot = (ui.bots || []).find((item) => stage.botId
+    ? item.bot_id === stage.botId && item.version === stage.version
+    : item.stage_id === stage.id && item.profile === specOf(current() || {})?.execution_profile_id);
+  return (bot && window.botAvatarHtml?.(bot, 16)) || icon(codeOnly ? "code" : "bot");
+}
+
 function graph(w) {
   const c = specOf(w),
     g = graphOf(w),
@@ -1103,8 +1110,8 @@ function graph(w) {
                             : "待命";
                 const num = String(i + 1).padStart(2, "0");
                 const isSel = selectedStageId === s.id;
-                return `<button type="button" data-node="${s.id}" class="stage ${state} ${codeOnly ? "is-code-only" : "is-agent"} ${isSel ? "is-selected" : ""}" style="left:${x}px;top:${y}px" aria-pressed="${isSel}" aria-label="${esc(`${s.name} Bot，${status}，${dependency || caption}`)}">
-                  <span class="stage-head"><span class="stage-num">${num}</span>${icon(codeOnly ? "code" : "bot")}<b>${esc(s.name)}</b><em>${status}</em></span>
+                return `<button type="button" data-node="${esc(s.id)}" class="stage ${state} ${codeOnly ? "is-code-only" : "is-agent"} ${isSel ? "is-selected" : ""}" style="left:${x}px;top:${y}px" aria-pressed="${isSel}" aria-label="${esc(`${s.name} Bot，${status}，${dependency || caption}`)}">
+                  <span class="stage-head"><span class="stage-num">${num}</span>${dagBotIcon(s, codeOnly)}<b>${esc(s.name)}</b><em>${status}</em></span>
                   <span class="stage-body" title="${esc(caption)}">${esc(caption)}</span>
                   <span class="stage-foot">${icon(codeOnly ? "code" : "bolt")}<small>${esc(actor)}</small><i>v${s.version} · 本次 ${calls.length} 次</i></span>
                   <small class="dependency">${esc(dependency)}</small>
@@ -1136,42 +1143,102 @@ function graph(w) {
   </div>`;
 }
 
-let mapResize;
+// The workbench renders one studio at a time. Retain the camera, not the old DOM,
+// when a progress refresh or inspector selection replaces the canvas.
+let dagCanvas;
 function fitMap() {
-  mapResize?.disconnect();
-  const view = $(".viewport:not(.mini-dag-viewport)"),
-    map = view?.querySelector(".map"),
-    extent = map?.parentElement;
-  if (!view || !map || !extent) return;
-  const baseWidth = Number(map.dataset.width) || 1040;
-  const resize = () => {
-    const narrow = matchMedia("(max-width: 980px)").matches;
-    if (narrow) {
-      map.style.transform = "none";
-      extent.style.width = "100%";
-      extent.style.height = "auto";
-      view.onpointerdown = null;
-      return;
+  const view = $(".studio .viewport, .mini-dag-box[data-structured] .viewport");
+  if (view && view === dagCanvas?.view) return;
+  dagCanvas?.observer.disconnect();
+  if (!view) {
+    dagCanvas = null;
+    return;
+  }
+  const mini = view.classList.contains("mini-dag-viewport");
+  const key = mini ? ui.structuredTpl : ui.view === "detail" ? `work:${ui.id}` : ui.templateDraft;
+  const camera = dagCanvas?.key === key ? dagCanvas.camera : { auto: true };
+  let map = view.querySelector(".map");
+  const group = view.closest(".studio, .mini-dag-box").querySelector(".zoom-group");
+  const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+  const fit = () => Math.min(1, (view.clientWidth - 12) / map.offsetWidth, (view.clientHeight - 12) / map.offsetHeight);
+  const paint = () => {
+    if (view.clientWidth <= 12 || view.clientHeight <= 12) return;
+    if (camera.auto) {
+      camera.z = fit();
+      camera.x = (view.clientWidth - map.offsetWidth * camera.z) / 2;
+      camera.y = (view.clientHeight - map.offsetHeight * camera.z) / 2;
     }
-    const avail = Math.max(320, view.clientWidth - 14);
-    const z = ui.zoom || Math.max(0.55, Math.min(1.04, avail / baseWidth));
-    map.style.transform = `scale(${z})`;
-    extent.style.width = baseWidth * z + "px";
-    extent.style.height = map.offsetHeight * z + "px";
+    const { x, y, z } = camera;
+    map.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+    group.querySelector('[data-zoom="0"]').textContent = `适应 · ${Math.round(100 * z)}%`;
   };
-  resize();
-  mapResize = new ResizeObserver(resize);
-  mapResize.observe(view);
-  let start;
-  view.onpointerdown = (e) => {
-    if (matchMedia("(max-width: 980px)").matches || e.target.closest("button")) return;
-    start = [e.clientX, view.scrollLeft];
-    view.setPointerCapture(e.pointerId);
+  function zoom(step, x = view.clientWidth / 2, y = view.clientHeight / 2) {
+    camera.auto = step === 0;
+    if (!camera.auto) {
+      const z = clamp(camera.z * 1.2 ** step, Math.min(0.3, fit()), 2);
+      // Keep the same world point under the cursor on both axes.
+      camera.x = x - (x - camera.x) * z / camera.z;
+      camera.y = y - (y - camera.y) * z / camera.z;
+      camera.z = z;
+    }
+    paint();
+  }
+  view.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey || !event.deltaY) return;
+    event.preventDefault();
+    const rect = view.getBoundingClientRect();
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.clientHeight : 1);
+    zoom(clamp(-pixels / 100, -2, 2), event.clientX - rect.left - view.clientLeft,
+      event.clientY - rect.top - view.clientTop);
+  }, { passive: false });
+  let drag;
+  view.onpointerdown = (event) => {
+    if (event.button !== 0 || !event.isPrimary || event.target.closest("button")) return;
+    drag = { id: event.pointerId, x: event.clientX - camera.x, y: event.clientY - camera.y };
+    view.setPointerCapture(event.pointerId);
   };
-  view.onpointermove = (e) => {
-    if (start) view.scrollLeft = start[1] - e.clientX + start[0];
+  view.onpointermove = (event) => {
+    if (drag?.id !== event.pointerId) return;
+    camera.auto = false;
+    camera.x = clamp(event.clientX - drag.x, 36 - map.offsetWidth * camera.z, view.clientWidth - 36);
+    camera.y = clamp(event.clientY - drag.y, 36 - map.offsetHeight * camera.z, view.clientHeight - 36);
+    paint();
   };
-  view.onlostpointercapture = () => (start = null);
+  view.onlostpointercapture = () => (drag = null);
+  view.onfocusin = (event) => {
+    if (!event.target.matches(".stage:focus-visible")) return;
+    const rect = view.getBoundingClientRect(), card = event.target.getBoundingClientRect();
+    if (card.left < rect.left || card.right > rect.right || card.top < rect.top || card.bottom > rect.bottom) {
+      camera.auto = false;
+      camera.x += rect.left + (rect.width - card.width) / 2 - card.left;
+      camera.y += rect.top + (rect.height - card.height) / 2 - card.top;
+      paint();
+    }
+  };
+  const observer = new ResizeObserver(paint);
+  dagCanvas = { key, view, camera, observer, zoom, refresh() {
+    map = view.querySelector(".map");
+    paint();
+  } };
+  view.title = "Ctrl + 滚轮缩放，拖动空白处平移";
+  observer.observe(view);
+  paint();
+  if (mini) {
+    // Local navigation only: do not enter the global action/busy-button path.
+    view.onclick = (event) => {
+      const card = event.target.closest("[data-struct-node]");
+      if (!card) return;
+      event.stopPropagation();
+      const idx = Number(card.dataset.structNode);
+      ui.structuredTpl.selectedId = ui.structuredTpl.bots[idx].id;
+      highlightStructured();
+      const input = $(`[data-struct-row="${idx}"] .struct-id-input`);
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    if (ui.structuredTpl.addIndex != null) $("#struct-add-bot").selectedIndex = ui.structuredTpl.addIndex;
+    highlightStructured();
+  }
 }
 
 function nodeList(s, calls, countScope = "template") {
@@ -1276,6 +1343,16 @@ function templateView() {
     return `<section class="page templates-page">${topHeader}${renderPromptTemplateBuilder()}</section>`;
   }
   if (studioMode === "structured") {
+    if (!ui.structuredTpl) {
+      const state = ensureStructuredBuilderState();
+      // Different Bot profiles may share a stage key. Seed a unique instance chain.
+      state.bots.forEach((row, idx, rows) => {
+        const base = row.id;
+        let suffix = 2;
+        while (rows.slice(0, idx).some((other) => other.id === row.id)) row.id = `${base}_${suffix++}`;
+        row.dependsOn = idx ? [rows[idx - 1].id] : [];
+      });
+    }
     return `<section class="page templates-page">${topHeader}${renderStructuredTemplateBuilder()}</section>`;
   }
 
@@ -1373,18 +1450,18 @@ function templateView() {
           </div>
           ${
             activeStage.instructions
-              ? `<label>Bot 版本<select data-tpl-stage-ver="${activeStage.id}">${activeStage.versions.map((v) => choiceOption(v, v === 2 ? "v2 · 含交接审查增强" : "v1 · 基础门禁", activeStage.version)).join("")}</select></label>`
+              ? `<label>Bot 版本<select data-tpl-stage-ver="${esc(activeStage.id)}">${activeStage.versions.map((v) => choiceOption(v, v === 2 ? "v2 · 含交接审查增强" : "v1 · 基础门禁", activeStage.version)).join("")}</select></label>`
               : ""
           }
           <p class="stage-rule">${esc(activeStage.gate)}</p>
           ${
             activeStage.selected
-              ? `<label>策略技能版本<select data-tpl-choice="${activeStage.id}">${activeStage.children.map((n) => choiceOption(n.ref, `${n.name} · v${n.version}`, activeStage.selected)).join("")}</select></label>`
+              ? `<label>策略技能版本<select data-tpl-choice="${esc(activeStage.id)}">${activeStage.children.map((n) => choiceOption(n.ref, `${n.name} · v${n.version}`, activeStage.selected)).join("")}</select></label>`
               : ""
           }
           ${
             isNodeStage && !entry.structured
-              ? `<label>绑定固化技能包${compatibleNodes.length ? "" : "（暂无已归档技能包）"}<select data-tpl-node="${activeStage.id}" ${compatibleNodes.length ? "" : "disabled"}><option value="">不绑定经验技能包</option>${compatibleNodes.map((n) => choiceOption(n.id, `${n.title} · v${n.version}`, draft.nodeStage === activeStage.id ? draft.nodeId : "")).join("")}</select></label>`
+              ? `<label>绑定固化技能包${compatibleNodes.length ? "" : "（暂无已归档技能包）"}<select data-tpl-node="${esc(activeStage.id)}" ${compatibleNodes.length ? "" : "disabled"}><option value="">不绑定经验技能包</option>${compatibleNodes.map((n) => choiceOption(n.id, `${n.title} · v${n.version}`, draft.nodeStage === activeStage.id ? draft.nodeId : "")).join("")}</select></label>`
               : ""
           }
           <h3>灵魂、技能与约束</h3>
@@ -1519,8 +1596,8 @@ function templateView() {
                       ? `${kid.name} v${kid.version}`
                       : s.gate;
                   const tplState = isChanged ? "now" : s.attachedNode ? "attached" : "blueprint";
-                  return `<button type="button" data-tpl-stage="${s.id}" class="stage ${tplState} ${codeOnly ? "is-code-only" : "is-agent"} ${isSel ? "is-selected" : ""}" style="left:${x}px;top:${y}px" aria-pressed="${isSel}">
-                    <span class="stage-head"><span class="stage-num">${String(i + 1).padStart(2, "0")}</span>${icon(codeOnly ? "code" : "bot")}<b>${esc(s.name)}</b><em>${isChanged ? "已改" : s.attachedNode ? "含技能包" : "v" + s.version}</em></span>
+                  return `<button type="button" data-tpl-stage="${esc(s.id)}" class="stage ${tplState} ${codeOnly ? "is-code-only" : "is-agent"} ${isSel ? "is-selected" : ""}" style="left:${x}px;top:${y}px" aria-pressed="${isSel}">
+                    <span class="stage-head"><span class="stage-num">${String(i + 1).padStart(2, "0")}</span>${dagBotIcon(s, codeOnly)}<b>${esc(s.name)}</b><em>${isChanged ? "已改" : s.attachedNode ? "含技能包" : "v" + s.version}</em></span>
                     <span class="stage-body" title="${esc(cap)}">${esc(cap)}</span>
                     <span class="stage-foot">${icon(codeOnly ? "code" : "bot")}<small>${codeOnly ? "强代码约束" : "Agent 驱动"}</small><i>v${s.version}</i></span>
                   </button>`;
@@ -1915,6 +1992,74 @@ async function saveTemplateDirect() {
   $("#notice").textContent = `已保存模板 v${entry.graph.version}`;
 }
 
+function structuredError(message, field) {
+  const alert = $("#struct-error");
+  alert.hidden = !message;
+  alert.textContent = message;
+  if (message) {
+    field?.setAttribute("aria-invalid", "true");
+    (field || alert).focus({ preventScroll: true });
+    alert.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function highlightStructured() {
+  const state = ui.structuredTpl;
+  const selected = state.bots.find((row) => row.id === state.selectedId);
+  const upstream = selected?.dependsOn || [];
+  const downstream = selected ? state.bots.filter((row) => row.dependsOn.includes(selected.id)).map((row) => row.id) : [];
+  const index = state.bots.indexOf(selected);
+  document.querySelectorAll("[data-struct-node], [data-struct-row]").forEach((el) => {
+    const i = Number(el.dataset.structNode ?? el.dataset.structRow);
+    el.classList.toggle("is-selected", i === index);
+    el.classList.toggle("is-upstream", upstream.includes(state.bots[i].id));
+    el.classList.toggle("is-downstream", downstream.includes(state.bots[i].id));
+    if (el.matches("button")) el.setAttribute("aria-pressed", String(i === index));
+  });
+  document.querySelectorAll("[data-structured] path[data-from]").forEach((edge) => {
+    edge.classList.toggle("is-upstream", Number(edge.dataset.to) === index);
+    edge.classList.toggle("is-downstream", Number(edge.dataset.from) === index);
+  });
+  $("#struct-feedback").textContent = selected
+    ? `当前：${selected.id}　上游：${upstream.join("、") || "无"}　下游：${downstream.join("、") || "无"}`
+    : "点击 Bot 定位编辑行 · Ctrl + 滚轮缩放 · 拖动空白处平移";
+}
+
+function structuredProblem(rows) {
+  if (!rows.length) return "请至少添加一个 Bot。";
+  const ids = new Map();
+  for (const [i, row] of rows.entries()) {
+    const id = row.id.trim();
+    if (row.editId != null) return `第 ${i + 1} 行的实例 ID ${row.editId ? "重复，请重新填写" : "不能为空"}。`;
+    if (!id) return `第 ${i + 1} 行的实例 ID 不能为空。`;
+    if (ids.has(id)) return `实例 ID「${id}」重复，请为每个实例填写不同的 ID。`;
+    if (!Object.hasOwn(GATE_MODE_LABELS, row.gateMode)) return `请为「${id}」选择有效门禁。`;
+    ids.set(id, i);
+  }
+  const edges = [];
+  for (const [i, row] of rows.entries()) {
+    for (const dep of row.dependsOn) {
+      if (dep === row.id) return `「${dep}」不能依赖自身。`;
+      if (!ids.has(dep)) return `「${row.id}」的上游「${dep}」不存在，请检查实例 ID。`;
+      edges.push([ids.get(dep), i]);
+    }
+  }
+  if (computeTopologicalDagLayout(rows, edges).hasCycle) return "这条依赖会形成循环，请选择其他上游。";
+  return "";
+}
+
+function refreshStructuredPreview() {
+  const box = $("[data-structured]");
+  if (!box) return;
+  const next = document.createElement("template");
+  next.innerHTML = renderMiniAutoDagPreview(ui.structuredTpl.bots, "实时自动布局 DAG 预览", true);
+  // Leave the table, its focus, and the active canvas listeners in place.
+  box.querySelector(".map").replaceWith(next.content.querySelector(".map"));
+  box.querySelector(".spread small").replaceWith(next.content.querySelector(".spread small"));
+  dagCanvas.refresh();
+  highlightStructured();
+}
+
 async function workspaceAction(el, w) {
   const d = el.dataset,
     a = latestAssets().find((x) => x.id === (d.edit || d.download || d.use || d.retire || d.asset));
@@ -2069,9 +2214,8 @@ async function workspaceAction(el, w) {
     render();
     $("#notice").textContent = `已保存模板：${saved.label || saved.graph.name}`;
   } else if (d.action === "struct-add-row") {
-    const botId = $("#struct-add-bot")?.value;
-    const bot = (ui.bots || []).find((b) => b.bot_id === botId);
-    if (!bot) return;
+    const bot = (ui.bots || [])[$("#struct-add-bot").selectedIndex];
+    if (!bot) return structuredError("请先选择一个可用的 Bot。");
     const state = ensureStructuredBuilderState();
     const baseId = bot.stage_id || bot.bot_id.replace(/[^a-zA-Z0-9_]/g, "_");
     let instId = baseId;
@@ -2087,12 +2231,15 @@ async function workspaceAction(el, w) {
       dependsOn: prevId ? [prevId] : [],
       gateMode: bot.acceptance_gate?.mode || "none",
     });
+    state.selectedId = instId;
+    state.addIndex = $("#struct-add-bot").selectedIndex;
     render();
   } else if (d.structRemove != null) {
     const state = ensureStructuredBuilderState();
     const idx = Number(d.structRemove);
     const removed = state.bots.splice(idx, 1)[0];
     if (removed) {
+      if (state.selectedId === removed.id) state.selectedId = null;
       for (const row of state.bots) {
         row.dependsOn = row.dependsOn.filter((dep) => dep !== removed.id);
       }
@@ -2103,6 +2250,11 @@ async function workspaceAction(el, w) {
     const name = ($("#struct-tpl-name")?.value || state.name || "").trim();
     const domain = $("#struct-tpl-domain")?.value || state.domain || "通用";
     const note = ($("#struct-tpl-note")?.value || state.note || "").trim();
+    if (!name) return structuredError("请填写模板名称。", $("#struct-tpl-name"));
+    const problem = structuredProblem(state.bots);
+    if (problem) return structuredError(problem, $(".struct-id-input[aria-invalid=true]"));
+    $("#struct-tpl-name").removeAttribute("aria-invalid");
+    structuredError("");
     state.name = name;
     state.domain = domain;
     state.note = note;
@@ -2153,17 +2305,29 @@ async function workspaceAction(el, w) {
     ui.monitorGroup = d.monitorGroup;
     render();
   } else if (d.monitorPanel) {
+    const leavingSky = skyPanelActive();
     ui.monitorPanel = d.monitorPanel;
-    if (d.monitorPanel === "skypilot") await loadSkyDashboard();
-    render();
+    if (skyPanelActive()) await loadSkyDashboard();
+    else {
+      clearSkyDashboard();
+      render();
+      if (leavingSky) {
+        await loadMonitorData();
+        if (ui.view === "monitor" && ui.monitorPanel === "kernels") render();
+      }
+    }
   } else if (d.monitorRun != null) {
     ui.monitorRunId = d.monitorRun;
     await fetchRunArtifacts(d.monitorRun, true).catch(() => {});
     render();
+  } else if (d.action === "check-sky-dashboard" || d.action === "open-sky-here") {
+    await loadSkyDashboard(d.action === "open-sky-here" ? "_self" : "_blank");
   } else if (d.action === "refresh-monitor") {
-    await loadMonitorData();
-    if (ui.monitorPanel === "skypilot") await loadSkyDashboard();
-    render();
+    if (skyPanelActive()) await loadSkyDashboard();
+    else {
+      await loadMonitorData();
+      render();
+    }
   } else if (d.action === "close-inspector") {
     ui.node = false;
     render();
@@ -2184,16 +2348,8 @@ async function workspaceAction(el, w) {
     render();
   } else if (d.templateEdit) navigate("detail", d.templateEdit);
   else if (d.node) showStage(w, d.node);
-  else if (d.zoom != null) {
-    ui.zoom =
-      d.zoom === "0"
-        ? null
-        : Math.max(
-            0.55,
-            Math.min(1.65, parseFloat($(".map").style.transform.slice(6)) + 0.12 * Number(d.zoom)),
-          );
-    fitMap();
-  } else if (d.action === "apply-stage") await saveStage(w);
+  else if (d.zoom != null) dagCanvas?.zoom(Number(d.zoom));
+  else if (d.action === "apply-stage") await saveStage(w);
   else if (d.action === "stage-review")
     await command("review", { version: w.version, stage: ui.node });
   else if (d.action === "json-contract") modal("合同预览", `<pre>${json(specOf(w))}</pre>`);
@@ -2307,31 +2463,53 @@ async function workspaceAction(el, w) {
 
 document.addEventListener("change", (e) => {
   // Structured template builder editors
-  if (e.target.dataset.structDep != null && ui.structuredTpl) {
+  const state = ui.structuredTpl;
+  if (e.target.id === "struct-add-bot" && state) state.addIndex = e.target.selectedIndex;
+  if (e.target.dataset.structDep != null && state) {
     const idx = Number(e.target.dataset.structDep);
-    const depId = e.target.value;
-    const row = ui.structuredTpl.bots[idx];
-    if (row) {
-      if (e.target.checked && !row.dependsOn.includes(depId)) row.dependsOn.push(depId);
-      if (!e.target.checked) row.dependsOn = row.dependsOn.filter((x) => x !== depId);
-      render();
+    const dep = e.target.value;
+    const row = state.bots[idx];
+    const deps = row.dependsOn.filter((id) => id !== dep);
+    if (e.target.checked) deps.push(dep);
+    const candidate = state.bots.map((item, i) => i === idx ? { ...item, dependsOn: deps } : item);
+    const problem = structuredProblem(candidate);
+    if (problem && e.target.checked) {
+      e.target.checked = false;
+      return structuredError(`${row.id} ← ${dep}：${problem}`);
     }
+    row.dependsOn = deps;
+    state.selectedId = row.id;
+    structuredError("");
+    refreshStructuredPreview();
     return;
   }
-  if (e.target.dataset.structIdx != null && ui.structuredTpl) {
+  if (e.target.dataset.structIdx != null && state) {
     const idx = Number(e.target.dataset.structIdx);
-    const field = e.target.dataset.structField;
-    const row = ui.structuredTpl.bots[idx];
-    if (row && field) {
+    const row = state.bots[idx];
+    const value = e.target.value.trim();
+    if (e.target.dataset.structField === "id") {
       const oldId = row.id;
-      row[field] = e.target.value.trim() || oldId;
-      if (field === "id" && oldId !== row.id) {
-        for (const other of ui.structuredTpl.bots) {
-          other.dependsOn = other.dependsOn.map((d) => (d === oldId ? row.id : d));
-        }
+      if (!value || state.bots.some((other) => other !== row && other.id === value)) {
+        row.editId = value;
+        return structuredError(value ? `实例 ID「${value}」重复，请换一个 ID。` : "实例 ID 不能为空。", e.target);
       }
-      render();
+      delete row.editId;
+      e.target.removeAttribute("aria-invalid");
+      row.id = e.target.value = value;
+      for (const other of state.bots) {
+        other.dependsOn = other.dependsOn.map((id) => id === oldId ? value : id);
+      }
+      for (const check of document.querySelectorAll("[data-struct-dep]")) {
+        if (check.value !== oldId) continue;
+        check.value = value;
+        check.nextSibling.textContent = value;
+      }
+    } else if (e.target.dataset.structField === "gateMode") {
+      row.gateMode = value;
     }
+    state.selectedId = row.id;
+    structuredError("");
+    refreshStructuredPreview();
     return;
   }
   if (e.target.id === "struct-tpl-domain" && ui.structuredTpl) {

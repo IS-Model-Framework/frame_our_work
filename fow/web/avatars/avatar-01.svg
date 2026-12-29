@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="三花猫">
+  <rect width="64" height="64" rx="18" fill="#DCECE3"/>
+  <defs>
+    <path id="c1h" d="M13 28C12 20 13 10 16 9Q20 8 27 17Q32 15.5 37 17C44 8 48 8 48 9C51 10 52 20 51 28C54 34 54 44 48 49C41 55 23 55 16 49C10 44 10 34 13 28Z"/>
+    <clipPath id="c1m"><use href="#c1h"/></clipPath>
+  </defs>
+  <use href="#c1h" fill="#FFF6E5"/>
+  <g clip-path="url(#c1m)">
+    <path fill="#E1A36F" d="M8 6H33C31 24 23 29 8 29Z"/>
+    <path fill="#5C6268" d="M35 6H56V32C47 31 37 26 35 6Z"/>
+    <ellipse cx="32" cy="52" rx="18" ry="8" fill="#F0E3CC"/>
+  </g>
+  <use href="#c1h" fill="none" stroke="#34383C" stroke-width="2.4" stroke-linejoin="round"/>
+  <path fill="#C97E6B" d="M17 21L17 14Q20 16 22 19Z"/>
+  <path fill="#DDA99B" d="M47 21L47 14Q44 16 42 19Z"/>
+  <ellipse cx="23" cy="34" rx="3" ry="3.8" fill="#34383C"/>
+  <ellipse cx="41" cy="34" rx="3" ry="3.8" fill="#34383C"/>
+  <circle cx="22.1" cy="32.7" r="1.05" fill="#FFFDF7"/>
+  <circle cx="40.1" cy="32.7" r="1.05" fill="#FFFDF7"/>
+  <ellipse cx="18" cy="39.5" rx="3.4" ry="1.8" fill="#F0AE9C"/>
+  <ellipse cx="46" cy="39.5" rx="3.4" ry="1.8" fill="#F0AE9C"/>
+  <path d="M29.8 36.6Q32 35.4 34.2 36.6L32 39Z" fill="#34383C"/>
+  <path d="M27.5 40.5Q29.8 43 32 39.6Q34.2 43 36.5 40.5" fill="none" stroke="#34383C" stroke-width="1.9" stroke-linecap="round"/>
+</svg>

@@ -230,6 +230,10 @@ function isNonBlockingControl(source) {
       d.botDomain ||
       d.botMode ||
       d.botSelect ||
+      d.botMonitorStatus != null ||
+      d.bmFocus != null ||
+      d.bmOpenBot != null ||
+      d.bmZoom != null ||
       d.evFilter ||
       d.tplMode ||
       d.tplStage ||
@@ -237,6 +241,8 @@ function isNonBlockingControl(source) {
       d.templateVersion ||
       d.monitorGroup != null ||
       d.monitorPanel != null ||
+      d.action === "check-sky-dashboard" ||
+      d.action === "open-sky-here" ||
       d.monitorRun != null ||
       d.node ||
       d.fold ||
@@ -245,7 +251,7 @@ function isNonBlockingControl(source) {
       d.source ||
       d.testModel != null ||
       d.zoom != null ||
-      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all"].includes(
+      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all", "refresh-bot-monitor"].includes(
         d.action,
       ),
   );
@@ -305,7 +311,11 @@ function navigate(view, id = null, parentId = null) {
     tab: "trace",
     selected: null,
   });
-  render();
+  if (skyPanelActive()) loadSkyDashboard();
+  else {
+    clearSkyDashboard();
+    render();
+  }
   window.scrollTo(0, 0);
 }
 
@@ -367,6 +377,7 @@ function applyOverview(overview) {
   ui.assets = overview.assets;
   ui.operations = overview.operations || [];
   ui.running = overview.runningId;
+  if (skyPanelActive() && ui.skyDashboard?.scope !== skyScope()) loadSkyDashboard();
 }
 
 async function sync(force = false) {
@@ -424,9 +435,13 @@ function renderLogin(session) {
 }
 
 async function watchTeam() {
+  const scope = skyScope();
   try {
     const status = await api("/server/status");
-    if (status.cursor !== ui.team?.cursor || status.error !== ui.team?.error) {
+    if (skyPanelActive() && scope === skyScope() && skyScope(status.principal) !== scope) {
+      blockSkyDashboard("changed");
+      await sync(true);
+    } else if (status.cursor !== ui.team?.cursor || status.error !== ui.team?.error) {
       if (
         !ui.busy &&
         !dialog.open &&
@@ -440,7 +455,10 @@ async function watchTeam() {
       }
     }
   } catch (e) {
-    if (e.status === 401) return location.reload();
+    if (scope === skyScope() && (e.status === 401 || e.status === 403)) {
+      blockSkyDashboard(e.status === 401 ? "login" : "forbidden");
+      if (e.status === 401) return location.reload();
+    }
     $("#notice").textContent = e.message;
   }
   setTimeout(watchTeam, 1000);
@@ -455,6 +473,7 @@ function captureFocusSelector() {
     "data-tpl-choice",
     "data-tpl-node",
     "data-select",
+    "data-monitor-panel",
     "data-action",
     "data-bot-select",
     "name",
@@ -870,10 +889,13 @@ async function handle(el) {
     );
   }
   if (await workspaceAction(el, w)) return;
+  if (typeof handleBotMonitorAction === "function" && (await handleBotMonitorAction(el))) return;
   if (view) {
     if (view === "settings") ui.providers = (await api("/models")).providers;
     if (view === "bots") await loadBotsData().catch(() => {});
-    if (view === "monitor") await loadMonitorData().catch(() => {});
+    if (view === "monitor" && ui.monitorPanel !== "skypilot") {
+      await Promise.all([loadMonitorData().catch(() => {}), loadBotsData().catch(() => {})]);
+    }
     if (view === "templates" && !ui.bots?.length) await loadBotsData().catch(() => {});
     navigate(view);
     if (ui.team && ["home", "library"].includes(view)) await sync(true);
@@ -974,6 +996,7 @@ async function handle(el) {
       return;
     }
     case "signout":
+      blockSkyDashboard("login");
       await api("/server/logout", {});
       return location.reload();
     case "import-work":
