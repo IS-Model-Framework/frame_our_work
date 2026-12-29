@@ -469,6 +469,7 @@ class DesktopTeam:
         return {"ok": True, "imported": counts}
 
     def dispatch(self, method, path, body):
+        raw_path = path
         path = urlsplit(path).path.rstrip("/")
         with self.lock:
             try:
@@ -517,6 +518,25 @@ class DesktopTeam:
                 if method == "POST" and path == "/api/v2/server/logout":
                     self.close()
                     return 200, {"ok": True}
+                # Team Bot status/list/activity and manual memory refresh are Hub-authoritative.
+                if method == "GET" and (
+                    path == "/api/v2/bots"
+                    or path == "/api/v2/bots/activity"
+                    or path.startswith("/api/v2/bots/")
+                ):
+                    try:
+                        return 200, s.client.request(raw_path, None, s.token)
+                    except RemoteServerError as exc:
+                        return exc.status, {"error": str(exc)}
+                if (
+                    method == "POST"
+                    and path.startswith("/api/v2/bots/")
+                    and path.endswith("/memory/refresh")
+                ):
+                    try:
+                        return 200, s.client.request(path, body or {}, s.token)
+                    except RemoteServerError as exc:
+                        return exc.status, {"error": str(exc)}
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
                 if method == "POST" and path == "/api/v2/server/share":

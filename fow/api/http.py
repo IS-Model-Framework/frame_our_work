@@ -4,20 +4,46 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import bots, regression, search, templates, workflow
 from ..adapters import cpu
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..executor import LocalExecutor
+from ..memory_refresh import (
+    DEFAULT_TICK_INTERVAL_SECONDS,
+    LocalMemoryRefreshRuntime,
+    create_local_memory_refresh_runtime,
+    is_local_refresh_bot,
+    normalize_memory_ref_key,
+)
 from ..packed.campaign import PROFILE, Flex
 from ..packed.workspace import sky
 from ..runtime import FowRuntime, check_budget
 from ..store import FowStore, StoreError
+
+_BOT_AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
+_BOT_CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+_BOT_SERVER_MANAGED_FIELDS = frozenset(
+    {
+        "owner",
+        "owner_id",
+        "ownerId",
+        "created_by",
+        "createdBy",
+        "created_at",
+        "createdAt",
+        "can_edit",
+        "canEdit",
+        "editable",
+    }
+)
 
 
 def workflow_routes(registry, selected):
@@ -29,13 +55,21 @@ def workflow_routes(registry, selected):
 
 class FowApi:
     def __init__(
-        self, store: FowStore, runtime=None, team_id="default", model=None, actor="local-user"
+        self,
+        store: FowStore,
+        runtime=None,
+        team_id="default",
+        model=None,
+        actor="local-user",
+        *,
+        memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
     ):
         self.store = store
         self.runtime = runtime or FowRuntime(store)
         self.team_id = team_id
         self.model = model
         self.actor = actor
+        self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
         self.flex = Flex(store, self.executor.providers)
@@ -57,6 +91,24 @@ class FowApi:
             allowed_paths=["attention"],
         )
 
+    @property
+    def memory_refresh_runtime(self) -> LocalMemoryRefreshRuntime | None:
+        return self._memory_refresh_runtime
+
+    @memory_refresh_runtime.setter
+    def memory_refresh_runtime(self, runtime: LocalMemoryRefreshRuntime | None) -> None:
+        self._memory_refresh_runtime = runtime
+
+    def _get_memory_refresh_runtime(self) -> LocalMemoryRefreshRuntime:
+        if self._memory_refresh_runtime is None:
+            self._memory_refresh_runtime = create_local_memory_refresh_runtime(
+                self.store.path,
+                scope=self.team_id,
+                connection=self.store._conn if self.store.path == ":memory:" else None,
+                lock=self.store._lock if self.store.path == ":memory:" else None,
+            )
+        return self._memory_refresh_runtime
+
     def dispatch(self, method, path, body):
         parsed = urlparse(path)
         route = parsed.path.strip("/").split("/")
@@ -67,6 +119,8 @@ class FowApi:
             return 400, {"error": "request body must be a JSON object"}
         try:
             return self._route(method, route[2:], body or {}, query)
+        except PermissionError as exc:
+            return 403, {"error": str(exc)}
         except StoreError as exc:
             return 409, {"error": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:
@@ -84,6 +138,8 @@ class FowApi:
                     version INTEGER NOT NULL,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
+                    owner TEXT,
+                    editors TEXT NOT NULL DEFAULT '[]',
                     PRIMARY KEY(team_id, bot_id, version)
                 );
                 CREATE TABLE IF NOT EXISTS v2_run_events (
@@ -122,6 +178,16 @@ class FowApi:
                 );
                 """
             )
+            cols = {
+                row[1]
+                for row in self.store._conn.execute("PRAGMA table_info(v2_bots)")
+            }
+            if "owner" not in cols:
+                self.store._conn.execute("ALTER TABLE v2_bots ADD COLUMN owner TEXT")
+            if "editors" not in cols:
+                self.store._conn.execute(
+                    "ALTER TABLE v2_bots ADD COLUMN editors TEXT NOT NULL DEFAULT '[]'"
+                )
         self._v2_tables_ready = True
 
     def _operations(self, works, running_id=None):
@@ -195,6 +261,14 @@ class FowApi:
                 return 201, self._create_bot(data)
         if route == ["bots", "activity"] and method == "GET":
             return 200, self._bots_activity()
+        if (
+            len(route) == 4
+            and route[0] == "bots"
+            and route[2] == "memory"
+            and route[3] == "refresh"
+            and method == "POST"
+        ):
+            return self._manual_refresh_bot_memory(route[1], data)
         if route == ["templates", "draft"] and method == "POST":
             return 200, self._draft_template(data)
         if route == ["providers"] and method == "POST":
@@ -1219,6 +1293,13 @@ class FowApi:
             bot.setdefault("source", "custom")
             bots.append(bot)
 
+        runtime = self._get_memory_refresh_runtime()
+        for bot in bots:
+            bot.setdefault("memory_refresh_time", None)
+            bot.setdefault("memory_refresh_timezone", None)
+            receipt = runtime.status_for_bot(bot)
+            bot.update(receipt.to_dict())
+
         return bots
 
     def _get_bots(self, query: dict[str, list[str]]) -> dict[str, Any]:
@@ -1253,6 +1334,8 @@ class FowApi:
 
     def _create_bot(self, data: dict[str, Any]) -> dict[str, Any]:
         self._ensure_v2_tables()
+        if _BOT_SERVER_MANAGED_FIELDS.intersection(data):
+            raise ValueError("ownership and edit metadata are server-managed")
         name = (data.get("name") or "").strip()
         if not name or len(name) > 80:
             raise ValueError("Bot 名称不能为空且须在 80 字以内。")
@@ -1303,6 +1386,53 @@ class FowApi:
             slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24]
             bot_id = f"bot-{slug or 'custom'}-{uuid.uuid4().hex[:6]}"
 
+        raw_avatar = data.get("avatar") if "avatar" in data else data.get("avatar_id", data.get("avatarId"))
+        avatar: str | None = None
+        if raw_avatar is not None and str(raw_avatar).strip() != "":
+            if not isinstance(raw_avatar, str) or not _BOT_AVATAR_ID.fullmatch(raw_avatar.strip()):
+                raise ValueError("avatar must be avatar-01 through avatar-20")
+            avatar = raw_avatar.strip()
+
+        raw_memory_ref = (
+            data.get("memory_ref") if "memory_ref" in data else data.get("memoryRef")
+        )
+        memory_ref: str | None = None
+        if raw_memory_ref is not None and str(raw_memory_ref).strip() != "":
+            _, memory_ref = normalize_memory_ref_key(self.team_id, bot_id, str(raw_memory_ref).strip())
+
+        refresh_time = (
+            data.get("memory_refresh_time")
+            if "memory_refresh_time" in data
+            else data.get("memoryRefreshTime")
+        )
+        refresh_tz = (
+            data.get("memory_refresh_timezone")
+            if "memory_refresh_timezone" in data
+            else data.get("memoryRefreshTimezone")
+        )
+        if refresh_time is not None:
+            if not isinstance(refresh_time, str) or not _BOT_CLOCK_TIME.fullmatch(refresh_time):
+                raise ValueError("memory_refresh_time must be HH:MM or null")
+        if refresh_tz is not None:
+            if not isinstance(refresh_tz, str) or not refresh_tz.strip():
+                raise ValueError("memory_refresh_timezone must be an IANA timezone")
+            try:
+                ZoneInfo(refresh_tz)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError("memory_refresh_timezone must be an IANA timezone") from exc
+        if refresh_time is not None and refresh_tz is None:
+            raise ValueError("memory_refresh_timezone is required when memory refresh is enabled")
+
+        requested_editors = data.get("editors", data.get("editorIds"))
+        if requested_editors is not None:
+            if not isinstance(requested_editors, list) or any(
+                not isinstance(ed, str) or not ed.strip() for ed in requested_editors
+            ):
+                raise ValueError("editors must be a list of non-empty member ids")
+            requested_editors = [ed.strip() for ed in requested_editors]
+            if len(set(requested_editors)) != len(requested_editors):
+                raise ValueError("editors must not contain duplicates")
+
         domain = (data.get("domain") or "通用").strip() or "通用"
         visibility = (data.get("visibility") or "team").strip()
         if visibility not in ("private", "team", "public"):
@@ -1327,13 +1457,25 @@ class FowApi:
             tags = [t.strip() for t in tags.split(",") if t.strip()]
 
         with self.store.write():
-            latest = self.store._conn.execute(
-                "SELECT MAX(version) FROM v2_bots WHERE team_id=? AND bot_id=?",
+            latest_row = self.store._conn.execute(
+                "SELECT version, owner, editors FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version DESC LIMIT 1",
                 (self.team_id, bot_id),
-            ).fetchone()[0]
-            version = (latest or 0) + 1
+            ).fetchone()
+            if latest_row:
+                owner = latest_row["owner"] or self.actor
+                existing_editors = json.loads(latest_row["editors"] or "[]")
+                if self.actor != owner and self.actor not in existing_editors:
+                    raise PermissionError("bot is not editable by this account")
+                if requested_editors is not None and self.actor != owner:
+                    raise PermissionError("only the bot owner can change editors")
+                editors = requested_editors if requested_editors is not None else existing_editors
+                version = int(latest_row["version"]) + 1
+            else:
+                owner = self.actor
+                editors = requested_editors if requested_editors is not None else []
+                version = 1
             now = utc_now()
-            bot_doc = {
+            bot_doc: dict[str, Any] = {
                 "bot_id": bot_id,
                 "version": version,
                 "versions": list(range(1, version + 1)),
@@ -1344,7 +1486,9 @@ class FowApi:
                 "visibility": visibility,
                 "soul": str(data.get("soul") or "").strip()
                 or f"负责 {domain} 领域中的 {name} 任务，遵循团队工程契约。",
-                "memory_ref": data.get("memory_ref") or data.get("memoryRef") or None,
+                "memory_ref": memory_ref,
+                "memory_refresh_time": refresh_time,
+                "memory_refresh_timezone": refresh_tz,
                 "skills": skills,
                 "constraints": data.get("constraints") if isinstance(data.get("constraints"), dict) else {},
                 "execution_mode": mode,
@@ -1364,9 +1508,19 @@ class FowApi:
                 "source": "custom",
                 "created_at": now,
             }
+            if avatar is not None:
+                bot_doc["avatar"] = avatar
             self.store._conn.execute(
-                "INSERT INTO v2_bots(team_id, bot_id, version, content, created_at) VALUES (?, ?, ?, ?, ?)",
-                (self.team_id, bot_id, version, canonical_json(bot_doc), now),
+                "INSERT INTO v2_bots(team_id, bot_id, version, content, created_at, owner, editors) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self.team_id,
+                    bot_id,
+                    version,
+                    canonical_json(bot_doc),
+                    now,
+                    owner,
+                    canonical_json(editors),
+                ),
             )
         bot_doc["runtime_stats"] = {
             "status": "idle",
@@ -1377,7 +1531,97 @@ class FowApi:
             "idle_since": None,
             "idle_seconds": None,
         }
+        bot_doc.update(self._get_memory_refresh_runtime().status_for_bot(bot_doc).to_dict())
         return {"bot": bot_doc}
+
+    def _manual_refresh_bot_memory(
+        self, bot_id: str, data: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        self._ensure_v2_tables()
+        allowed_keys = {"refresh_key", "refreshKey"}
+        if set(data) - allowed_keys:
+            raise ValueError("unexpected fields in memory refresh request")
+
+        with self.store.read():
+            custom_row = self.store._conn.execute(
+                "SELECT version, content, owner, editors FROM v2_bots WHERE team_id=? AND bot_id=? ORDER BY version DESC LIMIT 1",
+                (self.team_id, bot_id),
+            ).fetchone()
+
+        if custom_row is None:
+            all_bots = self._list_bots()
+            existing = next((b for b in all_bots if b["bot_id"] == bot_id), None)
+            if existing is None:
+                return 404, {"error": f"bot not found: {bot_id}"}
+            if existing.get("source") in ("builtin", "asset"):
+                return 403, {"error": "builtin or asset bots are read-only and cannot be refreshed manually"}
+            if not is_local_refresh_bot(existing, local_team_id=self.team_id):
+                return 403, {"error": "team/hub bots must be refreshed via Hub"}
+            return 403, {"error": "only the bot owner or an authorized editor can trigger memory refresh"}
+
+        bot_doc = json.loads(custom_row["content"])
+        bot_doc.setdefault("bot_id", bot_id)
+        bot_doc.setdefault("version", int(custom_row["version"]))
+        bot_doc.setdefault("source", "custom")
+        bot_doc.setdefault("team_id", self.team_id)
+
+        if not is_local_refresh_bot(bot_doc, local_team_id=self.team_id):
+            return 403, {"error": "team/hub bots must be refreshed via Hub"}
+
+        owner = custom_row["owner"]
+        try:
+            editors = json.loads(custom_row["editors"] or "[]")
+        except (TypeError, ValueError):
+            editors = []
+        if not isinstance(editors, list):
+            editors = []
+
+        if not self.actor or owner is None or (self.actor != owner and self.actor not in editors):
+            return 403, {"error": "only the bot owner or an authorized editor can trigger memory refresh"}
+
+        # Validate memory_ref safety before executing
+        normalize_memory_ref_key(self.team_id, bot_id, bot_doc.get("memory_ref"))
+
+        refresh_key = data.get("refresh_key") or data.get("refreshKey")
+        if refresh_key is not None and (not isinstance(refresh_key, str) or not refresh_key.strip()):
+            raise ValueError("refresh_key must be a non-empty string")
+
+        runtime = self._get_memory_refresh_runtime()
+        result = runtime.run_manual(
+            bot_doc,
+            actor=self.actor,
+            refresh_key=refresh_key,
+        )
+        receipt_dict = (
+            result.receipt.to_dict()
+            if result.receipt is not None
+            else runtime.status_for_bot(bot_doc).to_dict()
+        )
+        payload: dict[str, Any] = {
+            "ok": result.status in ("refreshed", "skipped_duplicate"),
+            "bot_id": bot_id,
+            "version": int(bot_doc["version"]),
+            "trigger": "manual",
+            "refresh_key": result.refresh_key,
+            "status": "succeeded" if result.status == "refreshed" else result.status,
+            "receipt": receipt_dict,
+            **receipt_dict,
+        }
+        if result.status == "refreshed":
+            return 200, payload
+        if result.status == "skipped_duplicate":
+            payload["idempotent"] = True
+            return 200, payload
+        payload["error"] = result.reason or receipt_dict.get("last_refresh_error") or "memory refresh failed"
+        if result.status == "unavailable":
+            return 503, payload
+        if result.status == "rejected_unapproved":
+            return 422, payload
+        if result.reason and "not authorized" in result.reason.lower():
+            return 403, payload
+        if result.execution and result.execution.details.get("reason") == "no_approved_entries":
+            return 422, payload
+        return 500, payload
 
     def _bots_activity(self) -> dict[str, Any]:
         bots = self._list_bots()
@@ -1399,6 +1643,15 @@ class FowApi:
                     "name": b["name"],
                     "domain": b["domain"],
                     "execution_mode": b["execution_mode"],
+                    "memory_ref": b.get("memory_ref"),
+                    "memory_refresh_time": b.get("memory_refresh_time"),
+                    "memory_refresh_timezone": b.get("memory_refresh_timezone"),
+                    "memory_refresh_enabled_runtime": b.get("memory_refresh_enabled_runtime", False),
+                    "memory_refresh_status": b.get("memory_refresh_status", "disabled"),
+                    "last_refreshed_at": b.get("last_refreshed_at"),
+                    "next_refresh_at": b.get("next_refresh_at"),
+                    "last_refresh_error": b.get("last_refresh_error"),
+                    "last_refresh_entry_count": b.get("last_refresh_entry_count"),
                     "status": st,
                     "active_run_count": rs.get("active_run_count", 0),
                     "active_runs": rs.get("active_runs", []),
@@ -2668,6 +2921,80 @@ def make_handler(
     return Handler
 
 
+def _attach_memory_refresh_lifecycle(
+    server: ThreadingHTTPServer,
+    api: Any,
+    dev_api: FowApi | None,
+    *,
+    remote: Any,
+    interval_seconds: float,
+    clock: Callable[[], datetime] | None,
+    runtime: LocalMemoryRefreshRuntime | None,
+) -> None:
+    """Wire local memory-refresh background tick start/stop into ``serve()`` lifecycle.
+
+    Strictly attaches only to local ``FowApi`` instances (never to ``DesktopTeam``
+    when connected to a Hub) so team bots are never double-scheduled locally.
+    """
+    managed_runtimes: list[LocalMemoryRefreshRuntime] = []
+
+    if not remote and isinstance(api, FowApi):
+        local_rt = runtime or create_local_memory_refresh_runtime(
+            api.store.path,
+            scope=api.team_id,
+            clock=clock,
+            interval_seconds=interval_seconds,
+            connection=api.store._conn if api.store.path == ":memory:" else None,
+            lock=api.store._lock if api.store.path == ":memory:" else None,
+        )
+        api.memory_refresh_runtime = local_rt
+        local_rt.start()
+        managed_runtimes.append(local_rt)
+        server.memory_refresh_runtime = local_rt
+    else:
+        server.memory_refresh_runtime = None
+
+    if dev_api is not None:
+        dev_rt = create_local_memory_refresh_runtime(
+            dev_api.store.path,
+            scope=dev_api.team_id,
+            clock=clock,
+            interval_seconds=interval_seconds,
+            connection=dev_api.store._conn if dev_api.store.path == ":memory:" else None,
+            lock=dev_api.store._lock if dev_api.store.path == ":memory:" else None,
+        )
+        dev_api.memory_refresh_runtime = dev_rt
+        dev_rt.start()
+        managed_runtimes.append(dev_rt)
+        server.dev_memory_refresh_runtime = dev_rt
+    else:
+        server.dev_memory_refresh_runtime = None
+
+    def stop_memory_refresh() -> None:
+        for rt in managed_runtimes:
+            rt.stop()
+
+    server.stop_memory_refresh = stop_memory_refresh
+
+    orig_shutdown = server.shutdown
+    orig_server_close = server.server_close
+
+    def _shutdown_with_refresh() -> None:
+        try:
+            stop_memory_refresh()
+        finally:
+            orig_shutdown()
+
+    def _close_with_refresh() -> None:
+        try:
+            stop_memory_refresh()
+        finally:
+            orig_server_close()
+
+    server.shutdown = _shutdown_with_refresh  # type: ignore[method-assign]
+    server.server_close = _close_with_refresh  # type: ignore[method-assign]
+
+
 def serve(
     store: FowStore,
     host: str = "127.0.0.1",
@@ -2677,6 +3004,9 @@ def serve(
     model=None,
     remote=None,
     dev_store=None,
+    memory_refresh_interval_seconds: float = DEFAULT_TICK_INTERVAL_SECONDS,
+    memory_refresh_clock: Callable[[], datetime] | None = None,
+    memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("local experiments require 127.0.0.1")
@@ -2691,4 +3021,13 @@ def serve(
     server.dev_api = dev_api
     server.executor = api if remote else api.executor
     server.api = api
+    _attach_memory_refresh_lifecycle(
+        server,
+        api,
+        dev_api,
+        remote=remote,
+        interval_seconds=memory_refresh_interval_seconds,
+        clock=memory_refresh_clock,
+        runtime=memory_refresh_runtime,
+    )
     return server
