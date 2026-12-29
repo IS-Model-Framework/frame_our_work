@@ -5,11 +5,12 @@ Uses the installed Edge or Chrome headless renderer to preserve SVG fidelity.
 
 from __future__ import annotations
 
+from io import BytesIO
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import time
-from pathlib import Path
 
 from PIL import Image
 
