@@ -24,6 +24,7 @@ CALLBACK = "/api/v1/auth/dingtalk/callback"
 LOGIN = "https://login.dingtalk.com/oauth2/auth"
 API = "https://api.dingtalk.com/v1.0"
 
+VALID_PERMISSIONS = frozenset({"read", "execute", "edit", "publish", "accept", "download", "admin"})
 BOT_SERVER_FIELDS = frozenset(
     {
         "owner", "owner_id", "ownerId", "created_by", "createdBy",
@@ -154,26 +155,38 @@ class Hub:
 
     def member(self, uid):
         entry = self.members.get(uid)
+        team = entry.get("teamId", entry.get("team")) if entry else None
         if (
             not uid
             or not entry
-            or not entry.get("team")
+            or not isinstance(team, str)
+            or not team.strip()
             or not entry.get("handle")
             or entry.get("corpId") != self.corp
             or entry.get("role") not in ("reader", "author", "publisher")
         ):
             raise Problem(403, "不在试点名单或账号已停用")
+        if "permissions" in entry:
+            permissions = entry["permissions"]
+            if not isinstance(permissions, list) or any(
+                not isinstance(item, str) or item not in VALID_PERMISSIONS for item in permissions
+            ):
+                raise Problem(403, "账号权限配置无效")
+        else:
+            permissions = self.DEFAULT_PERMISSIONS[entry["role"]]
         return {
             "member": key(self.corp + "\0" + uid),
-            "team": entry["team"],
+            "corpId": self.corp,
+            "teamId": team,
+            "team": team,
             "role": entry["role"],
             "handle": entry["handle"],
-            "permissions": sorted(set(entry.get("permissions") or self.DEFAULT_PERMISSIONS[entry["role"]])),
+            "permissions": sorted(set(permissions)),
         }
 
     @classmethod
     def can(cls, principal, action):
-        return action in set(principal.get("permissions") or cls.DEFAULT_PERMISSIONS[principal["role"]])
+        return action in set(principal.get("permissions", ()))
 
     def principal(self, token):
         uid, until = self.sessions.get(key(token), ("", 0))

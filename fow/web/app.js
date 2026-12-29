@@ -1031,6 +1031,7 @@ async function handle(el) {
       ui.tab = el.dataset.tab || "trace";
       return render();
     case "refresh":
+      if (skyPanelActive()) loadSkyDashboard();
       if (ui.view !== "new") {
         ui.providers = (await api("/models")).providers;
         ui.flex = await api("/flex");

@@ -89,3 +89,37 @@ def test_dingtalk_membership_and_permission_revocation_are_server_side(tmp_path)
         assert revoked.value.status == 403
     finally:
         hub.db.close()
+
+
+def test_explicit_empty_permissions_are_denied_and_team_binding_is_returned(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {"DINGTALK_CORP_ID": "corp"},
+        {
+            "uid-empty": {
+                "corpId": "corp",
+                "teamId": "infra",
+                "handle": "empty",
+                "role": "author",
+                "permissions": [],
+            },
+            "uid-invalid": {
+                "corpId": "corp",
+                "team": "infra",
+                "handle": "invalid",
+                "role": "author",
+                "permissions": ["not-a-permission"],
+            },
+        },
+    )
+    try:
+        principal = hub.member("uid-empty")
+        assert principal["corpId"] == "corp"
+        assert principal["teamId"] == principal["team"] == "infra"
+        assert principal["permissions"] == []
+        assert not hub.can(principal, "edit")
+        with pytest.raises(Problem) as invalid:
+            hub.member("uid-invalid")
+        assert invalid.value.status == 403
+    finally:
+        hub.db.close()

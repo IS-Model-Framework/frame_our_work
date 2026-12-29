@@ -85,3 +85,6 @@ python packaging\windows\build.py
 浏览器冒烟应覆盖本地页面、SkyPilot 模拟点击和 Kernels 切换；团队验收应使用独立临时数据库、真实本地 CPU 任务和 loopback Hub 两客户端，核对审批前后状态、审计同步、指标、产物内容、权限隔离、拒绝重跑、幂等和 `afterSeq`。
 
 测试夹具、CPU、模拟器和 loopback Hub 只证明本地代码路径和协议行为。它们不证明真实 TPU 硬件、企业钉钉凭据、真实 SkyPilot 集群或生产网络部署；这些边界必须单独使用相应环境和凭据验证。
+## Team server deployment
+
+Ubuntu Hub deployment, TLS requirements, the Nginx 443 template, desktop `FOW_SERVER_URL` configuration, and the DingTalk OAuth order are documented in `server/README.md` and `RFC/0020-server-onboarding.md`. The repository does not contain a production company address or credentials.
