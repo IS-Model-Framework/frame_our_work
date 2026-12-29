@@ -9,7 +9,7 @@ import webbrowser
 from pathlib import Path
 
 import fow
-from fow.remote import RemoteSyncClient, default_server_ca_file, default_server_url
+from fow.client_config import FowClientConfig, load_client_config
 from fow.store import FowStore
 
 WINDOW_APP_USER_MODEL_ID = "FrameOurWork.Workbench.Calico"
@@ -82,13 +82,16 @@ def main():
     )
     parser.add_argument(
         "--server-url",
-        default=default_server_url(),
-        help="optional HTTPS team server URL; omitted means local-only mode",
+        help="HTTPS team server URL; defaults to the saved client configuration",
     )
     parser.add_argument(
         "--server-ca-file",
-        default=default_server_ca_file(),
         help="optional external CA bundle for the HTTPS team server",
+    )
+    parser.add_argument(
+        "--login-mode",
+        choices=("dingtalk", "local"),
+        help="login mode override; dingtalk is the default",
     )
     parser.add_argument("--no-server", action="store_true", help="disable team server sync")
     parser.add_argument("--port", type=int)
@@ -99,6 +102,18 @@ def main():
     )
     parser.add_argument("--db", type=Path, default=home / "work.db")
     args = parser.parse_args()
+    try:
+        client_config = load_client_config()
+        if args.login_mode or args.server_url is not None or args.server_ca_file is not None:
+            client_config = FowClientConfig(
+                args.login_mode or client_config.login_mode,
+                args.server_url or client_config.server_url,
+                args.server_ca_file if args.server_ca_file is not None else client_config.ca_file,
+            )
+        if args.no_server:
+            client_config = FowClientConfig("local", client_config.server_url, client_config.ca_file)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     desktop = not (args.browser or args.no_browser)
     if desktop:
         set_windows_app_user_model_id()
@@ -109,19 +124,12 @@ def main():
     args.db.parent.mkdir(parents=True, exist_ok=True)
     port = args.port if args.port is not None else (0 if desktop else 4174)
     store = FowStore(args.db)
-    if args.no_server or not args.server_url:
-        remote = None
-    else:
-        try:
-            remote = RemoteSyncClient(args.server_url, args.server_ca_file)
-        except ValueError as exc:
-            parser.error(str(exc))
     server = serve(
         store,
         port=port,
         static_root=asset_root(),
         model=args.ollama_model,
-        remote=remote,
+        client_config=client_config,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import bots, regression, search, templates, workflow
 from ..adapters import cpu
+from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..executor import LocalExecutor
 from ..memory_refresh import (
@@ -408,6 +409,13 @@ class FowApi:
             with self.store.read():
                 if route == ["server", "session"]:
                     return 200, {"configured": False}
+                if route == ["server", "config"]:
+                    return 200, {
+                        "configured": False,
+                        "login_mode": "local",
+                        "server_url": DEFAULT_SERVER_URL,
+                        "ca_file": None,
+                    }
                 if route == ["health"]:
                     return 200, {
                         "ok": True,
@@ -2937,21 +2945,54 @@ def _attach_memory_refresh_lifecycle(
     when connected to a Hub) so team bots are never double-scheduled locally.
     """
     managed_runtimes: list[LocalMemoryRefreshRuntime] = []
+    is_desktop_runtime = False
 
-    if not remote and isinstance(api, FowApi):
+    if not remote:
+        from ..runtime_config import DesktopRuntime
+
+        if isinstance(api, DesktopRuntime):
+            is_desktop_runtime = True
+
+            def make_local_refresh(local_api):
+                local_rt = (
+                    runtime
+                    if runtime is not None and not managed_runtimes
+                    else create_local_memory_refresh_runtime(
+                        local_api.store.path,
+                        scope=local_api.team_id,
+                        clock=clock,
+                        interval_seconds=interval_seconds,
+                        connection=local_api.store._conn if local_api.store.path == ":memory:" else None,
+                        lock=local_api.store._lock if local_api.store.path == ":memory:" else None,
+                    )
+                )
+                local_api.memory_refresh_runtime = local_rt
+                local_rt.start()
+                managed_runtimes.append(local_rt)
+                return local_rt
+
+            api.set_refresh_factory(make_local_refresh)
+            server.memory_refresh_runtime = api.local_refresh
+        else:
+            server.memory_refresh_runtime = None
+
+    local_api = api
+    if not remote and isinstance(api, DesktopRuntime):
+        local_api = None
+    if not remote and isinstance(local_api, FowApi):
         local_rt = runtime or create_local_memory_refresh_runtime(
-            api.store.path,
-            scope=api.team_id,
+            local_api.store.path,
+            scope=local_api.team_id,
             clock=clock,
             interval_seconds=interval_seconds,
-            connection=api.store._conn if api.store.path == ":memory:" else None,
-            lock=api.store._lock if api.store.path == ":memory:" else None,
+            connection=local_api.store._conn if local_api.store.path == ":memory:" else None,
+            lock=local_api.store._lock if local_api.store.path == ":memory:" else None,
         )
-        api.memory_refresh_runtime = local_rt
+        local_api.memory_refresh_runtime = local_rt
         local_rt.start()
         managed_runtimes.append(local_rt)
         server.memory_refresh_runtime = local_rt
-    else:
+    elif not is_desktop_runtime:
         server.memory_refresh_runtime = None
 
     if dev_api is not None:
@@ -3014,10 +3055,21 @@ def serve(
     memory_refresh_interval_seconds: float = DEFAULT_TICK_INTERVAL_SECONDS,
     memory_refresh_clock: Callable[[], datetime] | None = None,
     memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
+    client_config=None,
+    config_path=None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("local experiments require 127.0.0.1")
-    if remote:
+    if client_config is not None:
+        from ..runtime_config import DesktopRuntime
+
+        api = DesktopRuntime(
+            store,
+            client_config,
+            lambda db, actor: FowApi(db, model=model, actor=actor),
+            config_file=config_path,
+        )
+    elif remote:
         from ..remote import DesktopTeam
 
         api = DesktopTeam(store, remote, lambda db, actor: FowApi(db, model=model, actor=actor))
@@ -3026,7 +3078,7 @@ def serve(
     dev_api = FowApi(dev_store, model=model) if dev_store else None
     server = ThreadingHTTPServer((host, port), make_handler(api, static_root, dev_api=dev_api))
     server.dev_api = dev_api
-    server.executor = api if remote else api.executor
+    server.executor = api if client_config is not None or remote else api.executor
     server.api = api
     _attach_memory_refresh_lifecycle(
         server,
