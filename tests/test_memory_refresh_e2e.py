@@ -885,3 +885,229 @@ def test_tick_once_skips_hub_bots_and_prewrite_rechecks_revoked_editor(tmp_path)
         assert rt.status_for_bot(bot_def, now=due).last_refreshed_at is None
     finally:
         store.close()
+
+
+def test_slow_inflight_refresh_blocks_shutdown_cancels_write_and_allows_safe_retry_on_restart(
+    tmp_path,
+):
+    """Regression for slow (>5s) in-flight refresh during server.shutdown()."""
+    from concurrent.futures import wait as futures_wait
+
+    db_path = tmp_path / "slow_shutdown.db"
+    due = datetime(2026, 12, 29, 16, 5, tzinfo=timezone.utc)  # 2026-12-30 00:05+08:00
+    entered, release = threading.Event(), threading.Event()
+
+    store = FowStore(db_path)
+    try:
+        _seed_approved_experience_for_bot(store, bot_id="nightly", actor="local-user")
+        api = FowApi(store, actor="local-user")
+        st, _ = api.dispatch(
+            "POST",
+            "/api/v2/bots",
+            {
+                "bot_id": "nightly",
+                "name": "Nightly",
+                "memory_ref": "memory://default/nightly",
+                "memory_refresh_time": "00:05",
+                "memory_refresh_timezone": "Asia/Shanghai",
+            },
+        )
+        assert st == 201
+        api.executor.close()
+
+        runtime = create_local_memory_refresh_runtime(
+            db_path, scope="default", clock=lambda: due, interval_seconds=0.02
+        )
+        real_service = runtime.service
+        assert isinstance(real_service, LocalApprovedMemoryRefreshService)
+
+        def slow_service(request):
+            entered.set()
+            assert release.wait(12)
+            return real_service(request)
+
+        runtime.scheduler.refresh_service = slow_service
+
+        server = serve(store, port=0, memory_refresh_runtime=runtime)
+        http_thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        http_thread.start()
+        try:
+            assert entered.wait(4)
+            worker = runtime._thread
+            assert worker is not None and worker.is_alive()
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                stopping = pool.submit(server.shutdown)
+                try:
+                    assert runtime._stop_event.wait(2)
+                    # Hold for >5.0s (past old 5s timeout): shutdown MUST NOT return early,
+                    # thread reference MUST stay intact, and runtime MUST NOT falsely claim inactive.
+                    _, not_done = futures_wait([stopping], timeout=5.3)
+                    assert stopping in not_done, "shutdown returned before in-flight worker exited"
+                    assert worker.is_alive()
+                    assert runtime._thread is worker
+                    assert runtime.is_stopping is True
+                    assert runtime.is_runtime_active is True
+                finally:
+                    release.set()
+                stopping.result(timeout=4)
+
+            http_thread.join(4)
+            assert not http_thread.is_alive()
+            assert not worker.is_alive()
+            assert runtime._thread is None
+            assert runtime.is_stopping is False
+            assert runtime.is_runtime_active is False
+
+            # Post-shutdown write barrier: no snapshot persisted and ledger NOT marked succeeded
+            assert real_service.get_snapshot("nightly", "memory://default/nightly") is None
+            assert (
+                store._conn.execute("SELECT COUNT(*) FROM bot_memory_snapshot_history").fetchone()[
+                    0
+                ]
+                == 0
+            )
+            state = runtime.ledger.get_state("default", "nightly")
+            assert state is not None
+            assert state["last_refresh_status"] == "failed"
+            assert state["last_refreshed_at"] is None
+            assert "cancelled" in (state["last_refresh_error"] or "").lower()
+        finally:
+            release.set()
+            server.server_close()
+            server.executor.close()
+    finally:
+        store.close()
+
+    # Restart on same DB same day -> cancelled run retries cleanly and succeeds!
+    restarted = create_local_memory_refresh_runtime(db_path, scope="default", clock=lambda: due)
+    restarted.set_runtime_active(True)
+    retried = restarted.tick_once(now=due)
+    assert [r.status for r in retried] == ["refreshed"]
+    assert isinstance(restarted.service, LocalApprovedMemoryRefreshService)
+    snap = restarted.service.get_snapshot("nightly", "memory://default/nightly")
+    assert snap is not None and snap["entry_count"] == 1
+    state_after = restarted.ledger.get_state("default", "nightly")
+    assert state_after is not None
+    assert state_after["last_refresh_status"] == "succeeded"
+    assert state_after["last_refreshed_at"] == due.isoformat()
+
+
+def test_finite_timeout_stop_preserves_thread_ref_and_honest_stopping_state(tmp_path):
+    """Finite-timeout stop() must keep _thread and honest state until worker actually exits."""
+    db_path = tmp_path / "finite_stop.db"
+    due = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    entered, release = threading.Event(), threading.Event()
+
+    store = FowStore(db_path)
+    try:
+        _seed_approved_experience_for_bot(store, bot_id="finite-bot", actor="alice")
+        api = FowApi(store, actor="alice")
+        api.dispatch(
+            "POST",
+            "/api/v2/bots",
+            {
+                "bot_id": "finite-bot",
+                "name": "Finite Bot",
+                "memory_ref": "memory://default/finite-bot",
+                "memory_refresh_time": "09:00",
+                "memory_refresh_timezone": "UTC",
+            },
+        )
+        api.executor.close()
+    finally:
+        store.close()
+
+    runtime = create_local_memory_refresh_runtime(
+        db_path, scope="default", clock=lambda: due, interval_seconds=0.02
+    )
+    real_service = runtime.service
+
+    def blocked_service(request):
+        entered.set()
+        assert release.wait(10)
+        return real_service(request)
+
+    runtime.scheduler.refresh_service = blocked_service
+    runtime.start()
+    try:
+        assert entered.wait(4)
+        worker = runtime._thread
+        assert worker is not None
+
+        # Short finite timeout expires while worker is still blocked
+        assert runtime.stop(timeout=0.05) is False
+        assert worker.is_alive() is True
+        assert runtime._thread is worker
+        assert runtime.is_thread_alive is True
+        assert runtime.is_stopping is True
+        assert runtime.is_runtime_active is True
+
+        # Must refuse duplicate start or dishonest inactive flag while worker is alive
+        with pytest.raises(RuntimeError, match="still stopping"):
+            runtime.start()
+        with pytest.raises(RuntimeError, match="alive"):
+            runtime.set_runtime_active(False)
+
+        # Unblock worker -> repeated stop() still holds worker ref and completes cleanly
+        release.set()
+        assert runtime.stop(timeout=5.0) is True
+        assert worker.is_alive() is False
+        assert runtime._thread is None
+        assert runtime.is_thread_alive is False
+        assert runtime.is_stopping is False
+        assert runtime.is_runtime_active is False
+
+        assert isinstance(real_service, LocalApprovedMemoryRefreshService)
+        assert real_service.get_snapshot("finite-bot", "memory://default/finite-bot") is None
+        state = runtime.ledger.get_state("default", "finite-bot")
+        assert state is not None and state["last_refresh_status"] == "failed"
+        assert state["last_refreshed_at"] is None
+    finally:
+        release.set()
+        runtime.stop(timeout=5.0)
+
+
+def test_uncooperative_callback_cannot_mark_succeeded_after_stop(tmp_path):
+    """Even if a custom service ignores request.is_cancelled(), ledger refuses succeeded."""
+    db_path = tmp_path / "uncoop_stop.db"
+    due = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    entered, release = threading.Event(), threading.Event()
+    bot = BotDefinition.from_dict(
+        {
+            "botId": "uncoop-bot",
+            "version": 1,
+            "name": "Uncoop Bot",
+            "agent": "codex",
+            "memoryRefreshTime": "09:00",
+            "memoryRefreshTimezone": "UTC",
+        }
+    )
+
+    def uncooperative_service(request):
+        entered.set()
+        assert release.wait(10)
+        return {"refreshed": True, "approved_only": True, "entry_count": 3}
+
+    runtime = create_local_memory_refresh_runtime(
+        db_path,
+        scope="default",
+        bot_provider=lambda: [bot],
+        refresh_service=uncooperative_service,
+        clock=lambda: due,
+        interval_seconds=0.02,
+    )
+    runtime.start()
+    try:
+        assert entered.wait(4)
+        assert runtime.stop(timeout=0.05) is False
+        release.set()
+        assert runtime.stop(timeout=5.0) is True
+        state = runtime.ledger.get_state("default", "uncoop-bot")
+        assert state is not None
+        assert state["last_refresh_status"] == "failed"
+        assert state["last_refreshed_at"] is None
+        assert runtime.ledger.has_succeeded("default:uncoop-bot:2026-12-29") is False
+    finally:
+        release.set()
+        runtime.stop(timeout=5.0)

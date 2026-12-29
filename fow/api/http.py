@@ -1613,7 +1613,7 @@ class FowApi:
             payload["idempotent"] = True
             return 200, payload
         payload["error"] = result.reason or receipt_dict.get("last_refresh_error") or "memory refresh failed"
-        if result.status == "unavailable":
+        if result.status in ("unavailable", "cancelled"):
             return 503, payload
         if result.status == "rejected_unapproved":
             return 422, payload
@@ -2970,9 +2970,14 @@ def _attach_memory_refresh_lifecycle(
     else:
         server.dev_memory_refresh_runtime = None
 
-    def stop_memory_refresh() -> None:
+    def stop_memory_refresh(timeout: float | None = None) -> bool:
         for rt in managed_runtimes:
-            rt.stop()
+            rt.request_stop()
+        all_stopped = True
+        for rt in managed_runtimes:
+            if not rt.stop(timeout=timeout):
+                all_stopped = False
+        return all_stopped
 
     server.stop_memory_refresh = stop_memory_refresh
 
@@ -2980,14 +2985,16 @@ def _attach_memory_refresh_lifecycle(
     orig_server_close = server.server_close
 
     def _shutdown_with_refresh() -> None:
+        for rt in managed_runtimes:
+            rt.request_stop()
         try:
-            stop_memory_refresh()
-        finally:
             orig_shutdown()
+        finally:
+            stop_memory_refresh(timeout=None)
 
     def _close_with_refresh() -> None:
         try:
-            stop_memory_refresh()
+            stop_memory_refresh(timeout=None)
         finally:
             orig_server_close()
 

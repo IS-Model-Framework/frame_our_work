@@ -289,6 +289,10 @@ class MemoryRefreshRequest:
     trigger: str = "scheduled"
     actor: str | None = None
     requested_at: datetime | None = None
+    cancel_event: threading.Event | None = None
+
+    def is_cancelled(self) -> bool:
+        return bool(self.cancel_event is not None and self.cancel_event.is_set())
 
 
 @dataclass(frozen=True)
@@ -980,6 +984,7 @@ class MemoryRefreshScheduler:
         *,
         clock: Callable[[], datetime] | None = None,
         scope: str = "global",
+        cancel_event: threading.Event | None = None,
     ) -> None:
         if not isinstance(scope, str) or not scope.strip():
             raise ValueError("scope must be a non-empty team or global identifier")
@@ -987,6 +992,7 @@ class MemoryRefreshScheduler:
         self.ledger = ledger
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.scope = scope
+        self.cancel_event = cancel_event
 
     def _claim(
         self,
@@ -1038,6 +1044,42 @@ class MemoryRefreshScheduler:
         except TypeError:
             self.ledger.finish(key, status, details)
 
+    def _finish_cancelled(
+        self,
+        request: MemoryRefreshRequest,
+        *,
+        current: datetime,
+        scheduled_for_iso: str,
+        runtime_active: bool,
+        execution: MemoryRefreshExecution | None = None,
+        err: str = "memory refresh cancelled during shutdown",
+    ) -> MemoryRefreshResult:
+        bot = request.bot
+        key = request.refresh_key
+        self._finish(
+            key,
+            "failed",
+            {"reason": "cancelled_on_shutdown", "error": err},
+            finished_at=current,
+            bot_id=bot.bot_id,
+            trigger=request.trigger,
+            entry_count=None,
+            error=err,
+            local_date=request.local_date,
+        )
+        receipt = self.status_for(bot, now=current, runtime_active=runtime_active)
+        return MemoryRefreshResult(
+            "cancelled",
+            bot.bot_id,
+            bot.version,
+            request.local_date,
+            scheduled_for_iso,
+            execution,
+            err,
+            refresh_key=key,
+            receipt=receipt,
+        )
+
     def _execute_claimed(
         self,
         request: MemoryRefreshRequest,
@@ -1049,8 +1091,23 @@ class MemoryRefreshScheduler:
         bot = request.bot
         key = request.refresh_key
         assert self.refresh_service is not None
+        if request.is_cancelled():
+            return self._finish_cancelled(
+                request,
+                current=current,
+                scheduled_for_iso=scheduled_for_iso,
+                runtime_active=runtime_active,
+            )
         try:
             execution = MemoryRefreshExecution.from_value(self.refresh_service(request))
+            if request.is_cancelled():
+                return self._finish_cancelled(
+                    request,
+                    current=current,
+                    scheduled_for_iso=scheduled_for_iso,
+                    runtime_active=runtime_active,
+                    execution=execution,
+                )
             if not execution.approved_only:
                 err = execution.error or "refresh service did not confirm approved-only content"
                 self._finish(
@@ -1125,6 +1182,13 @@ class MemoryRefreshScheduler:
                 receipt=receipt,
             )
         except Exception as exc:
+            if request.is_cancelled():
+                return self._finish_cancelled(
+                    request,
+                    current=current,
+                    scheduled_for_iso=scheduled_for_iso,
+                    runtime_active=runtime_active,
+                )
             err = str(exc) or type(exc).__name__
             self._finish(
                 key,
@@ -1155,12 +1219,21 @@ class MemoryRefreshScheduler:
         now: datetime | None = None,
         *,
         runtime_active: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> MemoryRefreshResult:
+        eff_cancel = cancel_event if cancel_event is not None else self.cancel_event
         if bot.memory_refresh_time is None:
             return MemoryRefreshResult("disabled", bot.bot_id, bot.version, reason="not configured")
         if self.refresh_service is None:
             return MemoryRefreshResult(
                 "unavailable", bot.bot_id, bot.version, reason="no refresh service"
+            )
+        if eff_cancel is not None and eff_cancel.is_set():
+            return MemoryRefreshResult(
+                "cancelled",
+                bot.bot_id,
+                bot.version,
+                reason="memory refresh cancelled during shutdown",
             )
         current = _ensure_aware(now or self.clock())
         zone = ZoneInfo(bot.memory_refresh_timezone)
@@ -1190,6 +1263,7 @@ class MemoryRefreshScheduler:
             trigger="scheduled",
             actor=None,
             requested_at=current,
+            cancel_event=eff_cancel,
         )
         return self._execute_claimed(
             request,
@@ -1206,8 +1280,10 @@ class MemoryRefreshScheduler:
         actor: str | None = None,
         refresh_key: str | None = None,
         runtime_active: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> MemoryRefreshResult:
         """Execute an explicit manual refresh without disturbing daily scheduled dedupe."""
+        eff_cancel = cancel_event if cancel_event is not None else self.cancel_event
         current = _ensure_aware(now or self.clock())
         if self.refresh_service is None:
             receipt = self.status_for(bot, now=current, runtime_active=runtime_active)
@@ -1216,6 +1292,15 @@ class MemoryRefreshScheduler:
                 bot.bot_id,
                 bot.version,
                 reason="no refresh service",
+                receipt=receipt,
+            )
+        if eff_cancel is not None and eff_cancel.is_set():
+            receipt = self.status_for(bot, now=current, runtime_active=runtime_active)
+            return MemoryRefreshResult(
+                "cancelled",
+                bot.bot_id,
+                bot.version,
+                reason="memory refresh cancelled during shutdown",
                 receipt=receipt,
             )
         tz_name = bot.memory_refresh_timezone or "UTC"
@@ -1246,6 +1331,7 @@ class MemoryRefreshScheduler:
             trigger="manual",
             actor=actor,
             requested_at=current,
+            cancel_event=eff_cancel,
         )
         return self._execute_claimed(
             request,
@@ -1728,6 +1814,15 @@ class LocalApprovedMemoryRefreshService:
             return result
 
     def __call__(self, request: MemoryRefreshRequest) -> MemoryRefreshExecution:
+        if request.is_cancelled():
+            return MemoryRefreshExecution(
+                refreshed=False,
+                approved_only=True,
+                entry_count=None,
+                error="memory refresh cancelled during shutdown",
+                details={"reason": "cancelled_on_shutdown"},
+            )
+
         if not is_local_refresh_bot(request.bot):
             return MemoryRefreshExecution(
                 refreshed=False,
@@ -1828,6 +1923,14 @@ class LocalApprovedMemoryRefreshService:
         }
 
         with self._access.connect(write=True) as conn:
+            if request.is_cancelled():
+                return MemoryRefreshExecution(
+                    refreshed=False,
+                    approved_only=True,
+                    entry_count=None,
+                    error="memory refresh cancelled before snapshot write",
+                    details={"reason": "cancelled_on_shutdown"},
+                )
             # Double-check idempotency inside the write transaction.
             existing = conn.execute(
                 "SELECT * FROM bot_memory_snapshot_history WHERE refresh_key=?",
@@ -1933,28 +2036,61 @@ class LocalMemoryRefreshRuntime:
         self.clock = clock or scheduler.clock
         self.interval_seconds = float(interval_seconds)
         self._active = False
+        self._stopping = False
         self._lifecycle_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        if self.scheduler.cancel_event is None:
+            self.scheduler.cancel_event = self._stop_event
+
+    @property
+    def is_thread_alive(self) -> bool:
+        with self._lifecycle_lock:
+            return bool(self._thread is not None and self._thread.is_alive())
+
+    @property
+    def is_stopping(self) -> bool:
+        with self._lifecycle_lock:
+            return bool(
+                self._stopping and self._thread is not None and self._thread.is_alive()
+            )
 
     @property
     def is_runtime_active(self) -> bool:
-        return self._active
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            return self._active
 
     def set_runtime_active(self, active: bool) -> None:
         if type(active) is not bool:
             raise ValueError("active must be a boolean")
         with self._lifecycle_lock:
+            if not active and self._thread is not None and self._thread.is_alive():
+                raise RuntimeError("cannot mark runtime inactive while background thread is alive")
             self._active = active
+
+    def request_stop(self) -> None:
+        """Signal shutdown and arm the in-flight cancellation barrier without blocking."""
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            if self._thread is not None and self._thread.is_alive():
+                self._stopping = True
+            else:
+                self._thread = None
+                self._stopping = False
+                self._active = False
 
     def tick_once(self, now: datetime | None = None) -> list[MemoryRefreshResult]:
         """Run one due-check pass over all eligible local bots."""
-        if self.bot_provider is None:
+        if self.bot_provider is None or self._stop_event.is_set():
             return []
         current = _ensure_aware(now or self.clock())
         results: list[MemoryRefreshResult] = []
         seen_bot_ids: set[str] = set()
         for raw_bot in self.bot_provider():
+            if self._stop_event.is_set():
+                break
             if not is_local_refresh_bot(raw_bot, local_team_id=self.scope):
                 continue
             try:
@@ -1967,7 +2103,12 @@ class LocalMemoryRefreshRuntime:
             if bot_def.memory_refresh_time is None:
                 continue
             results.append(
-                self.scheduler.run_once(bot_def, current, runtime_active=self._active)
+                self.scheduler.run_once(
+                    bot_def,
+                    current,
+                    runtime_active=self.is_runtime_active,
+                    cancel_event=self._stop_event,
+                )
             )
         return results
 
@@ -1995,7 +2136,8 @@ class LocalMemoryRefreshRuntime:
             now=current,
             actor=actor,
             refresh_key=refresh_key,
-            runtime_active=self._active,
+            runtime_active=self.is_runtime_active,
+            cancel_event=self._stop_event,
         )
 
     def status_for_bot(
@@ -2031,25 +2173,36 @@ class LocalMemoryRefreshRuntime:
                 last_refresh_entry_count=None,
             )
         return self.scheduler.status_for(
-            bot_def, now=current, runtime_active=self._active
+            bot_def, now=current, runtime_active=self.is_runtime_active
         )
 
     def _loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                self.tick_once()
-            except Exception:
-                pass
-            if self._stop_event.wait(self.interval_seconds):
-                break
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    self.tick_once()
+                except Exception:
+                    pass
+                if self._stop_event.wait(self.interval_seconds):
+                    break
+        finally:
+            with self._lifecycle_lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
+                    self._stopping = False
+                    if self._stop_event.is_set():
+                        self._active = False
 
     def start(self) -> None:
         """Start the background tick thread idempotently and mark runtime active."""
         with self._lifecycle_lock:
             if self._thread is not None and self._thread.is_alive():
+                if self._stopping:
+                    raise RuntimeError("memory refresh runtime is still stopping")
                 self._active = True
                 return
             self._stop_event.clear()
+            self._stopping = False
             self._active = True
             self._thread = threading.Thread(
                 target=self._loop,
@@ -2058,15 +2211,35 @@ class LocalMemoryRefreshRuntime:
             )
             self._thread.start()
 
-    def stop(self, timeout: float = 5.0) -> None:
-        """Gracefully stop the background tick thread and mark runtime inactive."""
+    def stop(self, timeout: float | None = None) -> bool:
+        """Signal shutdown and wait for the background worker to exit.
+
+        Never clears ``self._thread`` or claims inactive while ``thread.is_alive()``
+        is still ``True``. Returns ``True`` once no worker thread remains alive,
+        or ``False`` if *timeout* elapsed before the worker exited.
+        """
         with self._lifecycle_lock:
-            self._active = False
             self._stop_event.set()
             thread = self._thread
-            self._thread = None
-        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=timeout)
+            if thread is None or not thread.is_alive():
+                self._thread = None
+                self._stopping = False
+                self._active = False
+                return True
+            self._stopping = True
+        if thread is threading.current_thread():
+            return False
+        thread.join(timeout=timeout)
+        with self._lifecycle_lock:
+            if thread.is_alive():
+                # Keep self._thread and active/stopping state intact so callers
+                # can observe still-stopping status and retry stop()/join().
+                return False
+            if self._thread is thread:
+                self._thread = None
+            self._stopping = False
+            self._active = False
+            return True
 
 
 def _default_local_bot_provider(
