@@ -60,6 +60,47 @@ def test_agent_bot_keeps_runtime_contract():
     assert bot.acceptance_gate["mode"] == "both"
 
 
+def test_bot_profile_fields_validate_and_round_trip():
+    bot = BotDefinition.from_server_dict(
+        {
+            "botId": "reviewer",
+            "version": 3,
+            "name": "Reviewer",
+            "agent": "codex",
+            "avatar_id": "avatar-20",
+            "memory_refresh_time": "09:05",
+            "memory_refresh_timezone": "Asia/Shanghai",
+            "owner": "member-1",
+            "createdBy": "Qihang",
+            "createdAt": "2026-12-29T01:00:00+00:00",
+            "editable": True,
+        }
+    )
+
+    payload = bot.to_dict()
+    assert payload["avatarId"] == "avatar-20"
+    assert payload["memoryRefreshTime"] == "09:05"
+    assert payload["memoryRefreshTimezone"] == "Asia/Shanghai"
+    assert payload["owner"] == "member-1"
+    assert payload["createdBy"] == "Qihang"
+    assert payload["canEdit"] is True
+    assert payload["editable"] is True
+
+    untrusted = BotDefinition.from_dict(
+        {**payload, "owner": "forged", "createdBy": "forged", "canEdit": True}
+    )
+    assert untrusted.owner_id is None
+    assert untrusted.created_by is None
+    assert untrusted.can_edit is False
+
+    with pytest.raises(ValueError, match="avatar_id"):
+        BotDefinition.from_dict({"botId": "bad", "version": 1, "name": "Bad", "agent": "codex", "avatarId": "avatar-21"})
+    with pytest.raises(ValueError, match="HH:MM"):
+        BotDefinition.from_dict({"botId": "bad", "version": 1, "name": "Bad", "agent": "codex", "memoryRefreshTime": "9:05", "memoryRefreshTimezone": "UTC"})
+    with pytest.raises(ValueError, match="required"):
+        BotDefinition.from_dict({"botId": "bad", "version": 1, "name": "Bad", "agent": "codex", "memoryRefreshTime": "09:05"})
+
+
 def test_run_bot_requires_invocation_and_preserves_effective_agent():
     run = RunBot.from_dict(
         {
