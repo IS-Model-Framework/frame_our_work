@@ -584,14 +584,14 @@ async function loadSkyDashboard(target = null) {
     if (data?.configured === false) return blockSkyDashboard(data.reason || "missing");
     const url = data?.configured === true && skyTarget(data.url);
     if (!url) return blockSkyDashboard("invalid");
+    if (url.protocol !== "https:") return blockSkyDashboard("insecure");
 
     const session = await api("/server/session");
     if (!current()) return;
     if (!session.configured || !session.authenticated) return blockSkyDashboard("login");
     if (!session.principal || skyScope(session.principal) !== state.scope) return blockSkyDashboard("changed");
     state.pending = false;
-    state.secure = url.protocol === "https:";
-    if (target && previous?.scope === state.scope && previous.secure === state.secure) {
+    if (target && previous?.scope === state.scope && !previous.pending && !previous.reason) {
       if (target === "_blank" && !navigator.userActivation?.isActive) {
         state.notice = "核验耗时较长，请再次点击打开。";
       } else {
@@ -629,18 +629,18 @@ function skyPilotDashboardPanel() {
       forbidden: ["当前用户没有 SkyPilot 入口权限", "请联系团队管理员确认成员资格和执行权限。"],
       missing: ["当前团队尚未配置 SkyPilot 入口", "请联系管理员为当前团队配置 Dashboard 地址。"],
       disabled: ["当前团队已停用 SkyPilot 入口", "如需访问，请联系团队管理员。"],
-      invalid: ["SkyPilot 面板地址配置无效", "请管理员检查地址，确保使用 HTTP 或 HTTPS，且不含凭据、查询参数或片段。"],
+      insecure: ["HTTP 传输未加密，已阻止打开", "请勿在此地址登录。请联系 IT 提供可信的 HTTPS 入口。"],
+      invalid: ["SkyPilot 面板地址配置无效", "请管理员检查地址，确保使用 HTTPS，且不含凭据、查询参数或片段。"],
       unavailable: ["无法核验 SkyPilot 访问权限", "请检查团队服务器连接后点击“刷新监控”。"],
     };
     const [title, detail] = Object.hasOwn(messages, info.reason) ? messages[info.reason] : messages.unavailable;
     return `<section class="compare-section sky-panel"><div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">只读入口</span></div><div class="await" role="status" tabindex="-1"><h3>${title}</h3><p>${detail}</p></div></section>`;
   }
-  const warning = info.secure ? "SkyPilot 需要独立登录，FOW 登录仅用于当前工作台。" : "HTTP 传输未加密。请勿在此地址登录或发送凭据。";
   const fallback = info.notice && !window.chrome?.webview
     ? `<button type="button" data-action="open-sky-here">重新核验并在当前页打开</button>` : "";
   return `<section class="compare-section sky-panel" aria-label="SkyPilot TPU Dashboard 只读入口">
-    <div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">${info.secure ? "HTTPS" : "HTTP · 未加密"}</span></div>
-    <div class="sky-dashboard-notice"><span>${icon(info.secure ? "check" : "warn")}${warning}</span><span>FOW 仅核验团队入口权限，不向 SkyPilot 转发身份或凭据。</span></div>
+    <div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">HTTPS</span></div>
+    <div class="sky-dashboard-notice"><span>${icon("check")}SkyPilot 需要独立登录。请确认网址可信后，在 SkyPilot 登录页输入自己的账号和密码。</span><span>FOW 仅核验团队入口权限，不收集或保存 SkyPilot 密码，也不向上游转发身份或凭据。</span></div>
     <div class="actions"><button type="button" class="primary sky-open" data-action="check-sky-dashboard">${icon("right")}核验权限并在新窗口打开 Dashboard</button>${fallback}</div>
     ${info.notice ? `<p class="sub" role="status">${esc(info.notice)}</p>` : ""}</section>`;
 }

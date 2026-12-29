@@ -97,6 +97,8 @@ For a first Ubuntu deployment, install the release under an IT-managed root, cop
 
 The desktop has no production URL default. Set `FOW_SERVER_URL` to the HTTPS origin without a path or query, and optionally set `FOW_SERVER_CA_FILE` to the company CA bundle; the client keeps hostname and certificate verification enabled and never falls back to HTTP. The OAuth sequence is local session probe, Hub `GET /health`, Hub `POST /api/v1/auth/dingtalk/start`, official DingTalk browser authorization, Hub callback `GET /api/v1/auth/dingtalk/callback`, and desktop polling of Hub `POST /api/v1/auth/dingtalk/finish`.
 
+SkyPilot is configured by `FOW_SKYPILOT_TEAMS_JSON`, keyed by `<CorpId>:<teamId>`, with an explicit `enabled` flag and a trusted HTTPS URL. The service does not fall back to a global URL or accept HTTP; it checks the authenticated enterprise/team binding and `execute` permission on every request. FOW only opens the upstream SkyPilot native login page and never collects, stores, or forwards SkyPilot credentials.
+
 ## Current gap
 
 The DingTalk credentials, company HTTPS domain/certificate, callback gateway, and verified member UnionId list are deployment inputs rather than repository defaults. Therefore local verification can cover startup, TLS health, anonymous rejection, and simulated OAuth pairing, while real enterprise login, company DNS, Nginx, and DingTalk permissions still require an authorized IT deployment.

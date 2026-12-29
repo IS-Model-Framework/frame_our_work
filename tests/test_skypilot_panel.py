@@ -65,7 +65,12 @@ def panel(browser):
         path = urlsplit(request.url).path
         if request.url == TARGET:
             outgoing.append(request)
-            return route.fulfill(content_type="text/html", body="Mock SkyPilot")
+            return route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body="<!doctype html><title>SkyPilot 登录</title><h1>SkyPilot Dashboard</h1>"
+                '<p>请在 SkyPilot 原生页面独立登录</p><form><label>账号<input name="username"></label>'
+                '<label>密码<input type="password" name="password"></label><button>登录</button></form>',
+            )
         if not request.url.startswith(APP + "/"):
             errors.append("Unexpected external request")
             return route.abort()
@@ -104,6 +109,12 @@ def panel(browser):
 
 def test_checked_keyboard_open_and_kernels(panel):
     page, replies, requests, _, outgoing = panel
+    page.context.add_cookies(
+        [
+            {"name": "fow_mock", "value": "workbench-only", "url": APP},
+            {"name": "ding_mock", "value": "identity-only", "url": "https://id.example.test"},
+        ]
+    )
     page.get_by_role("tab", name="Kernels 监控").press("ArrowRight")
     check = page.get_by_role("button", name="核验权限并在新窗口打开 Dashboard")
     pw.expect(check).to_be_visible()
@@ -124,7 +135,15 @@ def test_checked_keyboard_open_and_kernels(panel):
     assert requests.count(DASHBOARD) == 4
     assert popup.value.evaluate("window.opener === null && !document.referrer")
     assert len(outgoing) == 1 and outgoing[0].method == "GET"
-    assert not {"referer", "authorization", "cookie"}.intersection(outgoing[0].all_headers())
+    headers = outgoing[0].all_headers()
+    assert not {"referer", "authorization", "cookie", "origin"}.intersection(headers)
+    assert all("workbench-only" not in v and "identity-only" not in v for v in headers.values())
+    assert outgoing[0].post_data is None and popup.value.url == TARGET
+    pw.expect(popup.value.get_by_role("heading", name="SkyPilot Dashboard")).to_be_visible()
+    pw.expect(popup.value.get_by_text("原生页面独立登录")).to_be_visible()
+    pw.expect(popup.value.get_by_label("账号")).to_have_value("")
+    pw.expect(popup.value.get_by_label("密码")).to_have_value("")
+    assert not page.locator('.sky-panel :is(form, input, iframe), input[type="password"]').count()
     popup.value.close()
     pw.expect(check).to_be_focused()
     assert not page.locator(".sky-panel a").count()
@@ -140,6 +159,24 @@ def test_checked_keyboard_open_and_kernels(panel):
     pw.expect(table).to_contain_text("Kernel B")
     assert requests.count("/runs/compare") == before + 1
     assert requests.count(DASHBOARD) == 4
+
+
+def test_global_refresh_invalidates_a_pending_open(panel):
+    page, replies, requests, held, outgoing = panel
+    page.get_by_role("tab", name="SkyPilot TPU").click()
+    check = page.locator("button.sky-open")
+    pw.expect(check).to_be_visible()
+    replies[DASHBOARD] = None
+    with page.expect_request(APP + "/api/v2" + DASHBOARD):
+        check.click()
+    replies[DASHBOARD] = 403
+    page.get_by_role("button", name="刷新", exact=True).click()
+    pw.expect(page.locator(".sky-panel")).to_contain_text("没有 SkyPilot 入口权限")
+    held.pop().fulfill(json={"configured": True, "url": TARGET})
+    page.wait_for_function("pendingChecks === 0")
+    assert requests.count(DASHBOARD) == 3
+    assert not page.locator(".sky-panel a, .sky-open").count() and not outgoing
+    assert page.evaluate("!ui.skyDashboard.url")
 
 
 def test_no_link_for_unavailable_or_unsafe_targets(panel):
@@ -171,6 +208,7 @@ def test_no_link_for_unavailable_or_unsafe_targets(panel):
     replies[DASHBOARD] = {"configured": True, "transportSecure": True, "url": "http://sky.test/"}
     page.get_by_role("tab", name="SkyPilot TPU").click()
     pw.expect(page.locator(".sky-panel")).to_contain_text("请勿在此地址登录")
+    assert not page.locator(".sky-panel a, .sky-open").count() and not outgoing
     replies["/server/session"] = {"configured": False}
     replies["/overview"].pop("team")
     page.reload()

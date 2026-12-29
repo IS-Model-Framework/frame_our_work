@@ -36,9 +36,24 @@ AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
 CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 
 
-def skypilot_dashboard_config(cfg):
-    """Return a safe, read-only dashboard link from deployment configuration."""
-    raw = str(cfg.get("FOW_SKYPILOT_DASHBOARD_URL", "")).strip()
+def skypilot_dashboard_config(cfg, principal=None):
+    """Return a safe dashboard link only for an explicitly bound team."""
+    if not principal:
+        return {"configured": False, "reason": "missing_team_binding"}
+    raw_map = cfg.get("FOW_SKYPILOT_TEAMS_JSON", "")
+    try:
+        mapping = raw_map if isinstance(raw_map, dict) else json.loads(raw_map or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {"configured": False, "reason": "invalid"}
+    if not isinstance(mapping, dict):
+        return {"configured": False, "reason": "invalid"}
+    team_key = f"{principal['corpId']}:{principal['teamId']}"
+    binding = mapping.get(team_key)
+    if not isinstance(binding, dict):
+        return {"configured": False, "reason": "missing"}
+    if binding.get("enabled") is not True:
+        return {"configured": False, "reason": "disabled"}
+    raw = str(binding.get("url", "")).strip()
     if not raw:
         return {"configured": False, "reason": "missing"}
     parsed = urlsplit(raw)
@@ -48,7 +63,7 @@ def skypilot_dashboard_config(cfg):
     except ValueError:
         return {"configured": False, "reason": "invalid"}
     if (
-        parsed.scheme not in ("http", "https")
+        parsed.scheme != "https"
         or not host
         or parsed.username
         or parsed.password
@@ -773,7 +788,10 @@ def make_handler(hub):
                 if get and path == "/api/v1/skypilot/dashboard":
                     if not hub.can(principal, "execute"):
                         raise Problem(403, "褰撳墠鎴愬憳娌℃湁 SkyPilot 鍏ュ彛鏉冮檺")
-                    return skypilot_dashboard_config(hub.cfg)
+                    requested_team = q.get("teamId", [principal["teamId"]])[0]
+                    if requested_team != principal["teamId"]:
+                        raise Problem(403, "team binding does not match the session")
+                    return skypilot_dashboard_config(hub.cfg, principal)
                 if not get and path == "/api/v1/auth/logout":
                     hub.sessions.pop(key(token), None)
                     hub.changed.notify_all()

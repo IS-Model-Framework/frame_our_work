@@ -33,7 +33,7 @@ python fow_app.py --no-server --browser
 - `FOW_SERVER_HOST`、`FOW_SERVER_PORT`：团队服务监听地址和端口。
 - `DINGTALK_CLIENT_ID`、`DINGTALK_CLIENT_SECRET`、`DINGTALK_CORP_ID`：企业应用凭据。
 - `DINGTALK_REDIRECT_URI`：已登记的 HTTPS 回调地址。
-- `FOW_SKYPILOT_DASHBOARD_URL`：可选的已认证 SkyPilot Dashboard 地址。
+- `FOW_SKYPILOT_TEAMS_JSON`：按 `CorpId:teamId` 绑定 SkyPilot Dashboard 的 JSON 配置；只接受无凭据、无查询参数/片段的可信 HTTPS 地址，不再支持全局回退。
 
 桌面团队连接使用外部配置，不把真实地址或证书放入仓库：
 
@@ -53,7 +53,7 @@ python fow_app.py --browser
 
 - 本地服务只用于本机实验，默认不提供匿名团队访问，也不替代企业登录。
 - 团队服务应放在受信 HTTPS 域名后，密钥文件使用最小权限；修改成员权限后应重启服务使会话失效。
-- FOW 不代理、不自动登录、不转发 SkyPilot 凭据；Dashboard 地址必须不含查询参数、片段或凭据。HTTP 地址仅用于受控测试，禁止在其上登录。
+- FOW 不代理、不自动登录、不转发 SkyPilot 凭据；Dashboard 地址必须按企业和团队绑定，且为无凭据、无查询参数/片段的可信 HTTPS 地址。FOW 只跳转到 SkyPilot 原生登录页，用户在上游独立输入账号和密码。
 - 审批测试夹具只模拟审批请求，不代替真实审批，不修改现有任务。归档前应确认 run、候选、事件、指标和产物属于同一条记录，不能拼接不同 run 的证据。
 - `numpy-attention-v1` 是真实本地 CPU 执行；`pallas-sim-v2` 是模拟器。二者都不能证明 TPU ISA、TPU 性能、钉钉登录或 SkyPilot 登录成功。
 

@@ -20,7 +20,7 @@
 在指定目录进入 `umask 077`，首次从示例创建 `.env`（已有文件不要覆盖）。用 `nohup bash scripts/start_server.sh >>logs/server.log 2>&1 </dev/null &` 启动。停止前核对 `data/server.pid` 对应进程的命令和工作目录，再向该 PID 发 TERM。没有修改系统自启，VM 重启后需重新启动。证书到期前需重新分发公有证书或改用受信域名。备份使用 SQLite 在线 backup API，目标也放在 data 内，不单独复制活动中的主文件。
 
 `GET /health` 仅报告就绪状态；`GET /api/v1/session`、`GET /api/v1/sync/pull?after=0&wait=20`、`POST /api/v1/sync/push` 要求 FOW 会话。登录的 start 和 finish 为 POST；浏览器 GET 回调不返回令牌。登录配对 5 分钟，内存会话 8 小时。验收：两位同组成员、另一组和非成员各一位，核对增量可见、只读、拒绝跨组、退出、过期及撤权。模拟测试不能替代企业实登。
-可选的 `FOW_SKYPILOT_DASHBOARD_URL` 由服务端部署配置提供受认证的 SkyPilot TPU Dashboard 入口。FOW 只将不含凭据、查询参数或片段的 `http(s)` 地址返回给已认证的桌面会话，不代理 Dashboard、不自动登录、不转发凭据；配置为 HTTP 时客户端会明确提示传输未加密，禁止在该地址登录。缺少或不合法配置会返回明确状态，不影响 Kernels 监控。
+可选的 `FOW_SKYPILOT_TEAMS_JSON` 按 `<CorpId>:<teamId>` 为每个团队绑定受认证的 SkyPilot TPU Dashboard 入口，例如 `{"corp:infra":{"enabled":true,"url":"https://sky.example.invalid"}}`。FOW 不接受全局 Dashboard 地址，不接受 HTTP、凭据、查询参数或片段；只有当前钉钉企业和团队的显式绑定、且当前成员拥有 `execute` 权限时才返回 HTTPS 地址。FOW 不代理 Dashboard、不自动登录、不转发凭据；桌面只跳转到 SkyPilot 原生登录页，用户在上游独立输入账号和密码。缺少、停用、未知团队或不合法配置会返回明确状态，不影响 Kernels 监控。
 
 ## Ubuntu first deployment
 
