@@ -19,7 +19,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fow.domain import BotDefinition, canonical_json, utc_now
 from fow.memory_refresh import MemoryRefreshScheduler, SQLiteRefreshLedger
 from fow.sharing import validate
-from server.memory_refresh_hub import HubMemoryRefreshService, HubMemoryRefreshStore, next_refresh_at
+from server.memory_refresh_hub import (
+    HubMemoryRefreshService,
+    HubMemoryRefreshStore,
+    next_refresh_at,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config"
@@ -761,7 +765,6 @@ class Hub:
             try:
                 self._run_bot_refresh(row["team"], json.loads(row["content"]))
             except Exception as exc:
-                bot = json.loads(row["content"])
                 now = self.clock()
                 self.memory_refresh_store.record_receipt(
                     refresh_key=f"{self.corp}:{row['team']}:{row['bot_id']}:{now.date().isoformat()}",
