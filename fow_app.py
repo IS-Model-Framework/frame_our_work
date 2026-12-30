@@ -11,6 +11,7 @@ from pathlib import Path
 import fow
 from fow.client_config import FowClientConfig, load_client_config
 from fow.store import FowStore
+from fow.update import APP_VERSION, install_windows_update
 
 WINDOW_APP_USER_MODEL_ID = "FrameOurWork.Workbench.Calico"
 
@@ -64,6 +65,17 @@ def set_windows_window_icon(window, icon_path: Path) -> None:
             user32.SetClassLongPtrW(hwnd, class_icon, icon)
         for icon_size in (0, 1):
             user32.SendMessageW(hwnd, 0x0080, icon_size, icon)
+
+
+class DesktopUpdateApi:
+    def __init__(self):
+        self.window = None
+
+    def install_update(self, manifest):
+        result = install_windows_update(manifest)
+        if self.window is not None:
+            threading.Timer(0.8, self.window.destroy).start()
+        return result
 
 
 def trusted_executor(
@@ -160,14 +172,17 @@ def main():
         if desktop:
             # WebView2 opens a native Save As dialog for JSON exports.
             webview.settings["ALLOW_DOWNLOADS"] = True
+            update_api = DesktopUpdateApi()
             webview.create_window(
-                f"Frame Our Work {fow.__version__}",
+                f"Frame Our Work {APP_VERSION}",
                 url,
                 width=1380,
                 height=900,
                 min_size=(840, 620),
+                js_api=update_api,
             )
             window = webview.windows[0]
+            update_api.window = window
             window.events.shown += lambda: set_windows_window_icon(window, bundled_icon())
             webview.start(icon=str(bundled_icon()))
         else:

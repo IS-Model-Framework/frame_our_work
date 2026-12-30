@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .. import __version__, bots, proton, regression, search, templates, workflow
+from .. import bots, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
@@ -28,6 +28,7 @@ from ..packed.campaign import PROFILE, Flex
 from ..packed.workspace import sky
 from ..runtime import FowRuntime, check_budget
 from ..store import FowStore, StoreError
+from ..update import APP_VERSION, update_status
 
 _BOT_AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
 _BOT_CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
@@ -456,7 +457,7 @@ class FowApi:
                     return 200, {
                         "ok": True,
                         "product": "frame-our-work",
-                        "version": __version__,
+                        "version": APP_VERSION,
                         "mode": "local",
                         "profiles": [
                             cpu.PROFILE,
@@ -466,6 +467,8 @@ class FowApi:
                         ],
                         "model": self.model,
                     }
+                if route == ["app", "update"]:
+                    return 200, update_status()
                 if route == ["overview"]:
                     local = self.store.overview(self.team_id) | {
                         "runningId": self.executor.active,
@@ -3322,7 +3325,7 @@ def make_handler(
     root = Path(static_root) if static_root else None
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = f"FOW/{__version__}"
+        server_version = "FOW/0.13.2"
 
         def log_message(self, format: str, *args: Any) -> None:
             return
