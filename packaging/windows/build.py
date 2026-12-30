@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -7,8 +11,13 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.13.2"
+VERSION = "0.13.3"
 DIST = ROOT / "packaging" / "dist" / "windows" / VERSION
+INSTALLER_NAME = f"Frame-Our-Work-{VERSION}-Setup.exe"
+DEFAULT_DOWNLOAD_URL = (
+    "https://github.com/IS-Model-Framework/frame_our_work/releases/"
+    f"download/v{VERSION}/{INSTALLER_NAME}"
+)
 
 
 def main() -> int:
@@ -73,7 +82,41 @@ def main() -> int:
             time.sleep(0.5)
     staging.rmdir()
     print(f"built: {exe}")
+    if "--exe-only" in sys.argv[1:]:
+        return 0
+    iscc = os.environ.get("FOW_ISCC") or shutil.which("ISCC.exe") or shutil.which("iscc")
+    if not iscc:
+        raise RuntimeError("Inno Setup compiler not found; install Inno Setup or set FOW_ISCC")
+    setup = Path(__file__).with_name("setup.iss")
+    subprocess.run([iscc, "/Q", str(setup)], cwd=setup.parent, check=True)
+    installer = DIST / INSTALLER_NAME
+    if not installer.exists():
+        raise FileNotFoundError(f"Inno Setup did not produce {installer}")
+    manifest = build_manifest(installer)
+    manifest_path = DIST / "app-update.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"built: {installer}")
+    print(f"manifest: {manifest_path}")
     return 0
+
+
+def build_manifest(installer: Path) -> dict:
+    digest = hashlib.sha256()
+    with installer.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "version": VERSION,
+        "releaseTag": f"v{VERSION}",
+        "platform": "windows-x64",
+        "assetName": installer.name,
+        "installerUrl": os.environ.get("FOW_UPDATE_INSTALLER_URL", DEFAULT_DOWNLOAD_URL),
+        "downloadUrl": os.environ.get("FOW_UPDATE_INSTALLER_URL", DEFAULT_DOWNLOAD_URL),
+        "sha256": digest.hexdigest(),
+        "sizeBytes": installer.stat().st_size,
+        "fileSizeBytes": installer.stat().st_size,
+        "releaseNotes": os.environ.get("FOW_UPDATE_RELEASE_NOTES", ""),
+    }
 
 
 if __name__ == "__main__":

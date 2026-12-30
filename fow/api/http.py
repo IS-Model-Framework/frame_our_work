@@ -3325,7 +3325,7 @@ def make_handler(
     root = Path(static_root) if static_root else None
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "FOW/0.13.2"
+        server_version = "FOW/0.13.3"
 
         def log_message(self, format: str, *args: Any) -> None:
             return

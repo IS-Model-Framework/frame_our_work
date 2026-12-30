@@ -1788,7 +1788,7 @@ function modelView() {
   const probeEfforts = source ? effortValues(source, selected) : [];
   const update = ui.update || {};
   const updatePanel = update.available
-    ? `<section class="source-panel app-update" role="status"><div><h2>Update version / 更新版本</h2><p class="sub">发现新版本 v${esc(update.version)}，可直接获取并安装 Windows App。</p>${update.releaseNotes ? `<small>${esc(update.releaseNotes)}</small>` : ""}</div><div class="actions"><button type="button" class="primary" data-action="install-update">Update version / 更新版本</button></div></section>`
+    ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">发现新版本 v${esc(update.version)}，下载后会校验 SHA-256，再启动 Windows Setup。</p><small>${esc(update.assetName || "Windows Setup")} · ${Number(update.sizeBytes || 0).toLocaleString()} bytes · SHA-256 ${esc(update.sha256 || "未提供")}</small>${update.releaseNotes ? `<small>${esc(update.releaseNotes)}</small>` : ""}</div><div class="actions"><button type="button" class="primary" data-action="install-update">下载并安装</button></div></section>`
     : update.error
       ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">${esc(update.error)}</p></div></section>`
       : "";

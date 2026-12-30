@@ -1,18 +1,28 @@
 from __future__ import annotations
 
+import hashlib
+import http.server
 import json
+import runpy
+import shutil
+import threading
+from pathlib import Path
 
-from fow import FowStore
+import pytest
+
+from fow import FowStore, update
 from fow.api.http import FowApi
 from fow.update import APP_VERSION, update_status
 
 
 def test_create_form_uses_one_local_repository_and_branch_source():
-    source = (__import__("pathlib").Path(__file__).parents[1] / "fow/web/workspace.js").read_text(encoding="utf-8")
+    source = (Path(__file__).parents[1] / "fow/web/workspace.js").read_text(encoding="utf-8")
 
     assert 'label>本地仓库<input name="repo"' in source
     assert 'label>分支<input name="branch" list="local-branches-' in source
     assert 'const branchOptions = branches.length' in source
+    app = (Path(__file__).parents[1] / "fow/web/app.js").read_text(encoding="utf-8")
+    assert "window.confirm" in app
 
 
 def test_update_status_reports_new_manifest(monkeypatch):
@@ -20,10 +30,12 @@ def test_update_status_reports_new_manifest(monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.3",
-                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.3-Setup.exe",
+                "version": "0.13.4",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.4-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
                 "sha256": "a" * 64,
-                "releaseNotes": "修复启动表单并改进更新流程。",
+                "sizeBytes": 1234,
+                "releaseNotes": "改进更新流程。",
             }
         ),
     )
@@ -31,8 +43,21 @@ def test_update_status_reports_new_manifest(monkeypatch):
     result = update_status()
 
     assert result["available"] is True
-    assert result["currentVersion"] == APP_VERSION == "0.13.2"
+    assert result["currentVersion"] == APP_VERSION == "0.13.3"
+    assert result["sizeBytes"] == 1234
     assert result["installerUrl"].endswith("Setup.exe")
+
+
+def test_update_status_rejects_manifest_without_release_fields(monkeypatch):
+    monkeypatch.setenv(
+        "FOW_UPDATE_MANIFEST",
+        json.dumps({"version": "0.13.4", "installerUrl": "https://example.test/app.exe"}),
+    )
+
+    result = update_status()
+
+    assert result["available"] is False
+    assert "更新信息无效" in result["error"]
 
 
 def test_update_status_reports_invalid_manifest_without_raising(monkeypatch):
@@ -47,7 +72,14 @@ def test_update_status_reports_invalid_manifest_without_raising(monkeypatch):
 def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "FOW_UPDATE_MANIFEST",
-        json.dumps({"version": "0.13.3", "installerUrl": "https://example.test/app.exe", "sha256": "b" * 64}),
+        json.dumps(
+            {
+                "version": "0.13.4",
+                "installerUrl": "https://example.test/app.exe",
+                "sha256": "b" * 64,
+                "sizeBytes": 10,
+            }
+        ),
     )
     store = FowStore(tmp_path / "update.db")
     api = FowApi(store)
@@ -59,4 +91,153 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
 
     assert status == 200
     assert result["available"] is True
+    assert result["sizeBytes"] == 10
 
+
+@pytest.fixture
+def installer_server(tmp_path):
+    payload = b"real local Windows Setup payload\x00"
+    (tmp_path / "Frame-Our-Work-0.13.4-Setup.exe").write_bytes(payload)
+    def handler(*args, **kwargs):
+        return http.server.SimpleHTTPRequestHandler(*args, directory=str(tmp_path), **kwargs)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield (
+            f"http://127.0.0.1:{server.server_port}/Frame-Our-Work-0.13.4-Setup.exe",
+            payload,
+        )
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.fixture
+def real_installer_server(tmp_path):
+    source = Path(__file__).parents[1] / "packaging/dist/windows/0.13.3/frame-our-work.exe"
+    if not source.exists():
+        pytest.skip("local Windows EXE build is not available")
+    target = tmp_path / source.name
+    shutil.copy2(source, target)
+    def handler(*args, **kwargs):
+        return http.server.SimpleHTTPRequestHandler(*args, directory=str(tmp_path), **kwargs)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/{target.name}", target
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_downloads_verifies_and_starts_local_real_payload(installer_server, monkeypatch):
+    url, payload = installer_server
+    digest = hashlib.sha256(payload).hexdigest()
+    started = []
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    monkeypatch.setattr(
+        update.subprocess,
+        "Popen",
+        lambda command, **kwargs: started.append((command, kwargs)),
+    )
+
+    result = update.install_windows_update(
+        {
+            "version": "0.13.4",
+            "installerUrl": url,
+            "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
+            "sha256": digest,
+            "sizeBytes": len(payload),
+        }
+    )
+
+    assert result["started"] is True
+    assert Path(result["path"]).read_bytes() == payload
+    assert started[0][0][-2:] == ["/SILENT", "/NORESTART"]
+
+
+def test_download_hash_failure_never_starts_installer(installer_server, monkeypatch):
+    url, payload = installer_server
+    started = []
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    monkeypatch.setattr(update.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        update.install_windows_update(
+            {
+                "version": "0.13.4",
+                "installerUrl": url,
+                "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
+                "sha256": "0" * 64,
+                "sizeBytes": len(payload),
+            }
+        )
+
+    assert started == []
+
+
+def test_real_built_exe_round_trip(real_installer_server, monkeypatch):
+    url, source = real_installer_server
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    started = []
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    monkeypatch.setattr(
+        update.subprocess,
+        "Popen",
+        lambda command, **kwargs: started.append((command, kwargs)),
+    )
+
+    result = update.install_windows_update(
+        {
+            "version": "0.13.3",
+            "installerUrl": url,
+            "assetName": source.name,
+            "sha256": digest,
+            "sizeBytes": source.stat().st_size,
+        }
+    )
+
+    assert Path(result["path"]).read_bytes() == source.read_bytes()
+    assert result["sha256"] == digest
+    assert started[0][0][-2:] == ["/SILENT", "/NORESTART"]
+
+
+def test_setup_start_failure_is_reported(installer_server, monkeypatch):
+    url, payload = installer_server
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    monkeypatch.setattr(
+        update.subprocess,
+        "Popen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("blocked")),
+    )
+
+    with pytest.raises(RuntimeError, match="启动失败"):
+        update.install_windows_update(
+            {
+                "version": "0.13.4",
+                "installerUrl": url,
+                "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "sizeBytes": len(payload),
+            }
+        )
+
+
+def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatch):
+    installer = tmp_path / "Frame-Our-Work-0.13.3-Setup.exe"
+    payload = b"real installer artifact"
+    installer.write_bytes(payload)
+    monkeypatch.setenv("FOW_UPDATE_INSTALLER_URL", "https://release.example.test/setup.exe")
+    build = runpy.run_path(str(Path(__file__).parents[1] / "packaging/windows/build.py"))
+
+    manifest = build["build_manifest"](installer)
+
+    assert manifest["version"] == "0.13.3"
+    assert manifest["installerUrl"] == "https://release.example.test/setup.exe"
+    assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert manifest["sizeBytes"] == len(payload)
+    assert manifest["assetName"] == installer.name
