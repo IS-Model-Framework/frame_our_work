@@ -1,4 +1,4 @@
-#define Version "0.13.2"
+#define Version "0.13.3"
 [Setup]
 AppId=FrameOurWork.Workbench.Calico
 AppName=Frame-Our-Work
