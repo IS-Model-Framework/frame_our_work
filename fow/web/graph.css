@@ -860,6 +860,17 @@
   }
 }
 
+@media (max-width: 680px) {
+  .stagebar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .stage-inspector .route-picker-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stage,
   .stage-inspector {

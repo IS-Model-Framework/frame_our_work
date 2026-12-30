@@ -38,18 +38,23 @@ const ui = {
   opsFilter: "all",
   attentionOnly: false,
   model: null,
+  appVersion: "0.12",
   parent: null,
   serverSession: null,
   authConfig: null,
   devMode: false,
   monitorPanel: "kernels",
   skyDashboard: null,
+  invitedRunsByBot: {},
+  botsLoaded: false,
+  monitorLoaded: false,
 };
 const CPU = "numpy-attention-v1",
   SIM = "pallas-sim-v2";
 const titles = {
   settings: "设置",
   home: "全部任务",
+  projects: "项目与任务",
   bots: "Bot 库",
   templates: "模板",
   monitor: "监控中心",
@@ -105,7 +110,7 @@ const current = () => byId(ui.id);
 const cpu = (w) => w.contract?.execution_profile_id === CPU;
 const parent = (w) => w.contract?.workload.parent;
 const profile = (w) =>
-  isLlo(w)
+  isProton(w) ? "白区 · 仅 CPU" : isLlo(w)
     ? groupOf(w) === ADAPT
       ? "JAX 兼容"
       : "LLOScope"
@@ -125,7 +130,7 @@ const mode = (w) =>
         : "Attention"
       : "Attention · BF16";
 const phase = (w) =>
-  isFlex(w)
+  isProton(w) ? protonPhase(w) : isFlex(w)
     ? { unknown: "待核对", prepared: "待提交", queued: "等待同步" }[ev(w, "dispatch").at(-1)?.state] ||
       (w.status === "searching" ? "待下一轮" : statuses[w.status])
     : ui.running === w.work_id && runnable(w)
@@ -196,11 +201,29 @@ async function api(path, body) {
     body === undefined
       ? {}
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const response = await fetch((ui.devMode ? "/api/dev" : "/api/v2") + path, opts);
-  const data = await response.json();
+  let response;
+  try {
+    response = await fetch((ui.devMode ? "/api/dev" : "/api/v2") + path, opts);
+  } catch (netErr) {
+    throw Object.assign(new Error("无法连接到本机服务，请确认 Frame Our Work 后台服务正在运行。"), {
+      status: 0,
+      path,
+      source: "local_service",
+      cause: netErr,
+    });
+  }
+  let data = {};
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = {};
+  }
   if (!response.ok)
-    throw Object.assign(new Error(data.error || response.statusText), {
+    throw Object.assign(new Error(data.error || response.statusText || `HTTP ${response.status}`), {
       status: response.status,
+      path,
+      source: data.source || null,
+      upstreamStatus: data.upstreamStatus ?? data.upstream_status ?? null,
       devAvailable: data.devAvailable,
       diagnostic: data.diagnostic,
       login_mode: data.login_mode,
@@ -209,17 +232,27 @@ async function api(path, body) {
   return data;
 }
 
-function showError(e) {
+function showError(e, ctx = {}) {
   const box = dialog.open ? $("#modal-error") : $("#error");
-  box.hidden = false;
-  box.textContent = e.message;
-  box.focus();
+  if (box) {
+    box.hidden = false;
+    if (window.fowFeedback?.formatErrorHtml) {
+      box.innerHTML = window.fowFeedback.formatErrorHtml(e, ctx);
+    } else {
+      box.textContent = e.message;
+    }
+    box.focus();
+  }
+  if (!ctx.silentToast && window.fowFeedback?.toastError) {
+    window.fowFeedback.toastError(e, ctx);
+  }
 }
 
 function showLoadError(e) {
   const box = $("#content");
   const message = e.message || "本机服务暂时不可用。";
-  box.innerHTML = `<section class="page empty load-error" role="alert" tabindex="-1"><h1>无法读取本机任务</h1><p class="sub">${esc(message)}</p><button class="primary" data-action="refresh">重试 ${icon("refresh")}</button></section>`;
+  const errHtml = window.fowFeedback?.formatErrorHtml ? window.fowFeedback.formatErrorHtml(e) : `<p class="sub">${esc(message)}</p>`;
+  box.innerHTML = `<section class="page empty load-error" role="alert" tabindex="-1"><h1>无法读取本机任务</h1>${errHtml}<div style="margin-top:14px"><button class="primary" data-action="refresh">重试 ${icon("refresh")}</button></div></section>`;
   $("#error").hidden = true;
   $("#notice").textContent = message;
   box.querySelector('[data-action="refresh"]')?.focus();
@@ -238,11 +271,21 @@ function isNonBlockingControl(source) {
       d.botDomain ||
       d.botMode ||
       d.botSelect ||
+      d.projectSelect != null ||
       d.botEdit != null ||
+      d.botCapEdit != null ||
       d.botClone != null ||
+      d.botInviteRun != null ||
+      d.botTab != null ||
       d.avatarPick != null ||
       d.timePreset != null ||
       d.removeSkill != null ||
+      d.callableToggle != null ||
+      d.callableRemove != null ||
+      d.soulMode != null ||
+      d.constraintsMode != null ||
+      d.kvRemove != null ||
+      d.botDiffToggle != null ||
       d.botMonitorStatus != null ||
       d.bmFocus != null ||
       d.bmOpenBot != null ||
@@ -264,9 +307,29 @@ function isNonBlockingControl(source) {
       d.source ||
       d.testModel != null ||
       d.zoom != null ||
-      ["toggle-theme", "close-inspector", "toggle-attention", "close", "fold-all", "refresh-bot-monitor", "add-bot-skill"].includes(
-        d.action,
-      ),
+      [
+        "toggle-theme",
+        "close-inspector",
+        "toggle-attention",
+        "close",
+        "fold-all",
+        "add-bot-skill",
+        "toggle-avatar-popover",
+        "close-avatar-popover",
+        "save-bot-draft",
+        "restore-bot-draft",
+        "discard-bot-draft",
+        "bot-dry-run",
+        "bot-clone-source",
+        "add-constraint-kv",
+        "open-settings-models",
+        "invite-new-task",
+        "open-invited-run",
+        "toggle-create-project",
+        "cancel-create-project",
+        "toggle-create-task",
+        "cancel-create-task",
+      ].includes(d.action),
   );
 }
 
@@ -286,29 +349,42 @@ async function action(fn, source = null) {
     return;
   }
   ui.busyScopes.add(scopeKey);
-  if (source) {
-    source.dataset.scopedBusy = "1";
-    source.disabled = true;
-    source.setAttribute("aria-busy", "true");
-    source.dataset.busyLabel = source.innerHTML;
-    source.innerHTML = "处理中…";
-  }
+  if (source) source.dataset.scopedBusy = "1";
   $("#notice").textContent = "正在处理，请稍候。";
   $("#error").hidden = true;
   if ($("#modal-error")) $("#modal-error").hidden = true;
+  const runTask = async () => {
+    try {
+      await fn();
+    } catch (e) {
+      if (document.body.classList.contains("sign-in") && $(".login-card .sub")) {
+        $(".login-card .sub").textContent = e.message;
+        window.fowFeedback?.toastError?.(e);
+      } else {
+        showError(e);
+      }
+    } finally {
+      ui.busyScopes.delete(scopeKey);
+    }
+  };
   try {
-    await fn();
-  } catch (e) {
-    if (document.body.classList.contains("sign-in") && $(".login-card .sub"))
-      $(".login-card .sub").textContent = e.message;
-    else showError(e);
+    if (source && window.fowFeedback?.withButtonSpinner) {
+      await window.fowFeedback.withButtonSpinner(source, runTask);
+    } else {
+      if (source) {
+        source.disabled = true;
+        source.setAttribute("aria-busy", "true");
+      }
+      await runTask();
+    }
   } finally {
     ui.busyScopes.delete(scopeKey);
     if (source) {
       delete source.dataset.scopedBusy;
-      source.disabled = false;
-      source.removeAttribute("aria-busy");
-      if (source.dataset.busyLabel) source.innerHTML = source.dataset.busyLabel;
+      if (!window.fowFeedback?.withButtonSpinner) {
+        source.disabled = false;
+        source.removeAttribute("aria-busy");
+      }
     }
   }
 }
@@ -340,7 +416,7 @@ function shell() {
       : `工作台 ${icon("right")} <span>${titles[ui.view]}</span>`;
   $("#tools").innerHTML =
     ui.view === "detail" && !w.teamRecord
-      ? `${w.contract && [FLEX, LLO, ADAPT].includes(groupOf(w)) ? btn("result", "验收产物", "download", "plain") : ""}${btn("manifest", "导出运行记录", "json", "plain")}<span class="profile ${cpu(w) || isFlex(w) || isLlo(w) ? "" : "sim"}">${profileIcon(groupOf(w))}${profile(w)}</span>`
+      ? `${w.contract && [FLEX, LLO, ADAPT].includes(groupOf(w)) ? btn("result", "验收产物", "download", "plain") : ""}${btn("manifest", "导出运行记录", "json", "plain")}<span class="profile ${cpu(w) || isFlex(w) || isLlo(w) || isProton(w) ? "" : "sim"}">${profileIcon(groupOf(w))}${profile(w)}</span>`
       : "";
   document
     .querySelectorAll(".sidebar [data-view]")
@@ -358,7 +434,7 @@ function shell() {
     ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
     : ui.devMode
       ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
-      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v0.11.0</small></div>`;
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.12")}</small></div>`;
   syncThemeToggle();
 }
 
@@ -515,25 +591,41 @@ function render() {
   const keepSelection = document.activeElement?.dataset.select;
   shell();
   if (ui.view === "new") return createForm();
-  if (ui.view === "bots") content.innerHTML = botsView();
+  if (ui.view === "projects") content.innerHTML = typeof projectsView === "function" ? projectsView() : "";
+  else if (ui.view === "bots") content.innerHTML = botsView();
   else if (ui.view === "monitor") content.innerHTML = monitorCenterView();
   else if (ui.view === "detail")
     content.innerHTML = current().teamRecord
       ? teamDetail(current().teamRecord)
-      : current().draft
-        ? draftView(current())
-        : isLlo(current())
-          ? regressionView(current())
-          : isFlex(current())
-            ? flexDetail(current())
-            : detail(current());
-  else if (ui.view === "settings") content.innerHTML = modelView();
+      : typeof isCustomWork === "function" && typeof customWorkPanel === "function" && isCustomWork(current())
+        ? customWorkPanel(current())
+        : isProton(current())
+          ? protonPanel(current())
+          : current().draft
+            ? draftView(current())
+            : isLlo(current())
+              ? regressionView(current())
+              : isFlex(current())
+                ? flexDetail(current())
+                : detail(current());
+  else if (ui.view === "settings") {
+    content.innerHTML = modelView();
+    const conn = content.querySelector(".connections .heading");
+    if (conn && !content.querySelector(".provider-cost-disclosure")) {
+      const readyList = (ui.providers || []).filter((p) => p.models?.length);
+      const notice = document.createElement("div");
+      notice.className = "provider-cost-disclosure";
+      notice.innerHTML = `${icon("shield")}<div><strong>本机模型凭据与费用说明</strong><p>本机已检测到 <b>${readyList.length}</b> 个可用模型来源（${readyList.length ? esc(readyList.map((p) => p.label).join("、")) : "暂无"}）。调用 Agent Bot 或模型提案时，仅使用本机来源的 API Key/账号并按对应服务商计费；个人 Key 与本机绑定路径绝不写入团队共享 Bot 版本。</p></div>`;
+      conn.insertAdjacentElement("afterend", notice);
+    }
+  }
   else if (ui.view === "library") content.innerHTML = library();
   else if (ui.view === "templates") content.innerHTML = templateView();
   else content.innerHTML = home();
   fitMap();
   hydrateStageInspector();
-  if (ui.view === "detail" && current() && !current().teamRecord) {
+  window.fowFeedback?.mountProgressTimers?.(content);
+  if (ui.view === "detail" && current() && !current().teamRecord && !isProton(current())) {
     hydrateRunLivePanels(current());
   }
   const nextInspectorBody = $(".stage-inspector-body");
@@ -873,6 +965,7 @@ async function saveAuthConfig(prefix) {
   const ca = $(`#${prefix}-ca-file`)?.value.trim() || null;
   ui.authConfig = await api("/server/config", { login_mode: mode, server_url: url, ca_file: ca });
   ui.serverSession = null;
+  window.fowFeedback?.toast({ variant: "ok", message: "已保存服务器配置，正在重检连通性。" });
   return startWorkspace();
 }
 
@@ -881,13 +974,33 @@ async function handle(el) {
     w = current();
   switch (name) {
     case "toggle-theme": {
-      const dark = document.documentElement.dataset.theme === "dark";
-      if (dark) delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = "dark";
-      try {
-        localStorage.setItem("fow.theme", dark ? "light" : "dark");
-      } catch (_) {}
-      syncThemeToggle();
+      const nextDark = document.documentElement.dataset.theme !== "dark";
+      const applyTheme = () => {
+        const prev = document.documentElement.dataset.theme || "";
+        if (nextDark) document.documentElement.dataset.theme = "dark";
+        else delete document.documentElement.dataset.theme;
+        syncThemeToggle();
+        return prev;
+      };
+      if (window.fowFeedback?.runOptimistic) {
+        await window.fowFeedback.runOptimistic({
+          apply: applyTheme,
+          commit: () => {
+            localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
+          },
+          rollback: (prev) => {
+            if (prev) document.documentElement.dataset.theme = prev;
+            else delete document.documentElement.dataset.theme;
+            syncThemeToggle();
+          },
+          errorTitle: "主题偏好未能写入本机存储",
+        });
+      } else {
+        applyTheme();
+        try {
+          localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
+        } catch (_) {}
+      }
       return;
     }
     case "dev-entry":
@@ -917,13 +1030,85 @@ async function handle(el) {
       btn("close", "取消") + btn("share-confirm", "确认分享", "check", "primary"),
     );
   }
+  // Authenticated artifact content download (GET /runs/{runId}/artifacts/{artifactId}/content)
+  if (el.dataset.artifactDownload && typeof window.downloadRunArtifact === "function") {
+    const wid = el.dataset.workId || w?.work_id;
+    if (wid) {
+      await window.downloadRunArtifact(wid, el.dataset.artifactDownload, {
+        name: el.dataset.artifactName || undefined,
+        contentType: el.dataset.artifactType || undefined,
+      });
+    }
+    return;
+  }
+  // Let upgraded Bot Library invite, modal & cognitive review handlers run before workspace.js fallback
+  if (
+    typeof handleBotLibraryAction === "function" &&
+    (el.dataset.botInviteRun != null ||
+      [
+        "confirm-bot-invite",
+        "retry-bot-invite",
+        "invite-new-task",
+        "open-invited-run",
+        "open-settings-models",
+        "submit-cognitive-review",
+        "approve-cognitive-review",
+        "revoke-cognitive-review",
+        "refresh-cognitive-reviews",
+      ].includes(el.dataset.action))
+  ) {
+    if (await handleBotLibraryAction(el)) return;
+  }
+  if (typeof handleProjectsAction === "function" && (await handleProjectsAction(el))) return;
   if (await workspaceAction(el, w)) return;
   if (typeof handleBotMonitorAction === "function" && (await handleBotMonitorAction(el))) return;
   if (typeof handleBotLibraryAction === "function" && (await handleBotLibraryAction(el))) return;
   if (view) {
     if (view === "settings") ui.providers = (await api("/models")).providers;
-    if (view === "bots") await loadBotsData().catch(() => {});
+    if (view === "projects" && typeof loadProjectsData === "function") {
+      const teamReady = Boolean(!ui.devMode && ui.team?.principal);
+      if (teamReady && window.fowFeedback?.runWithSkeleton && !ui.projectsState?.loaded) {
+        await window.fowFeedback.runWithSkeleton({
+          container: content,
+          kind: "cards",
+          count: 4,
+          hasExistingData: Boolean(ui.projectsState?.loaded && ui.projectsState?.projects?.length),
+          load: () => loadProjectsData({ silentRender: true }).catch(() => {}),
+          renderReal: () => navigate(view),
+          revealSelector: ".pt-project-card, .pt-task-card",
+        });
+        return;
+      }
+      if (teamReady) await loadProjectsData({ silentRender: true }).catch(() => {});
+    }
+    if (view === "bots") {
+      if (window.fowFeedback?.runWithSkeleton && !ui.botsLoaded) {
+        await window.fowFeedback.runWithSkeleton({
+          container: content,
+          kind: "bots",
+          count: 4,
+          hasExistingData: Boolean(ui.botsLoaded && ui.bots?.length),
+          load: () => loadBotsData().catch(() => {}),
+          renderReal: () => navigate(view),
+          revealSelector: ".bots-list .bot-card",
+        });
+        return;
+      }
+      await loadBotsData().catch(() => {});
+    }
     if (view === "monitor" && ui.monitorPanel !== "skypilot") {
+      if (window.fowFeedback?.runWithSkeleton && !ui.monitorLoaded) {
+        await window.fowFeedback.runWithSkeleton({
+          container: content,
+          kind: ui.monitorPanel === "bots" ? "bots" : "table",
+          count: 4,
+          hasExistingData: Boolean(ui.monitorLoaded),
+          load: () => Promise.all([loadMonitorData().catch(() => {}), loadBotsData().catch(() => {})]),
+          renderReal: () => navigate(view),
+          revealSelector: ".compare-table tbody tr, .bm-bot-card",
+        });
+        return;
+      }
       await Promise.all([loadMonitorData().catch(() => {}), loadBotsData().catch(() => {})]);
     }
     if (view === "templates" && !ui.bots?.length) await loadBotsData().catch(() => {});
@@ -1062,9 +1247,17 @@ async function handle(el) {
         ui.providers = (await api("/models")).providers;
         ui.flex = await api("/flex");
         ui.templates = await api("/templates");
-        await Promise.all([loadBotsData().catch(() => {}), loadMonitorData().catch(() => {})]);
+        await Promise.all([
+          loadBotsData().catch(() => {}),
+          loadMonitorData().catch(() => {}),
+          ui.view === "projects" && typeof loadProjectsData === "function"
+            ? loadProjectsData({ silentRender: true }).catch(() => {})
+            : Promise.resolve(),
+        ]);
       }
-      return sync(true);
+      await sync(true);
+      window.fowFeedback?.toast({ variant: "ok", message: "工作台数据已刷新。" });
+      return;
     case "close":
       return dialog.close();
     case "freeze":
@@ -1110,9 +1303,12 @@ async function handle(el) {
       return copy("#brief", el);
     case "propose": {
       const data = await api(`/works/${ui.id}/brief`);
+      const modelNotice = ui.model
+        ? `<div class="provider-cost-disclosure is-compact">${icon("bolt")}<span>请求本机模型 <code>${esc(ui.model)}</code> 时，将使用本机对应模型源 Key 并按服务商计费。</span></div>`
+        : "";
       modal(
         "加入模型提案",
-        `<p>把合同与已测结果交给你的模型，再粘贴返回的 JSON。模型只建议参数，不决定验收结果。</p><textarea id="brief" aria-label="提案请求" readonly rows="5">${esc(data.prompt)}</textarea><div class="actions">${btn("copy-brief", "复制请求", "copy")}${ui.model ? btn("ollama", "请求 " + ui.model, "bolt") : ""}</div><label>模型返回的 JSON<textarea id="proposal" rows="6" placeholder="粘贴 1 至 3 组配置和合同摘要"></textarea></label>`,
+        `<p>把合同与已测结果交给你的模型，再粘贴返回的 JSON。模型只建议参数，不决定验收结果。</p>${modelNotice}<textarea id="brief" aria-label="提案请求" readonly rows="5">${esc(data.prompt)}</textarea><div class="actions">${btn("copy-brief", "复制请求", "copy")}${ui.model ? btn("ollama", "请求 " + ui.model, "bolt") : ""}</div><label>模型返回的 JSON<textarea id="proposal" rows="6" placeholder="粘贴 1 至 3 组配置和合同摘要"></textarea></label>`,
         btn("close", "取消") + btn("admit", "加入本轮", "plus", "primary"),
       );
       dialog.dataset.version = w.version;
@@ -1191,14 +1387,20 @@ async function startWorkspace() {
       api("/runs/compare").catch(() => null),
     ]);
     ui.model = health.model;
+    ui.appVersion = health.version || "0.12";
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
     ui.botCapabilities = botsRes?.capabilities || null;
     ui.bots = typeof normalizeBotList === "function" ? normalizeBotList(botsRes?.bots || []) : (botsRes?.bots || []);
+    ui.botsLoaded = true;
     ui.botActivity = actRes;
     ui.compareData = cmpRes;
+    ui.monitorLoaded = Boolean(cmpRes);
     applyOverview(overview);
+    if (ui.view === "projects" && typeof loadProjectsData === "function" && ui.team && !ui.devMode) {
+      await loadProjectsData({ silentRender: true }).catch(() => {});
+    }
     render();
     if (ui.running) timer = setTimeout(poll, 300);
     if (ui.team) watchTeam();

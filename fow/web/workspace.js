@@ -18,6 +18,7 @@ const graphSummary = (w) => {
     stages = graph.stages || (graph.nodes || []).map(([id, name, gate]) => ({ id, name, gate })),
     calls = w.calls || [];
   const isStageDone = (stage) => {
+    if (isProton(w)) return calls.some((c) => c.instanceId === stage.id && c.status === "succeeded");
     if (stage.id === "contract" && !!w.contract) return true;
     const records = calls.filter((call) => call.stage === stage.id && call.node !== "review@1");
     return records.length > 0 && records.at(-1)?.ok !== false;
@@ -37,7 +38,7 @@ const latestAssets = () =>
 const kindNames = { memory: "Memory · 经验", skill: "Skills · 技能", node: "固化技能包 · Bot 绑定" };
 const kindIcons = { memory: "memory", skill: "markdown", node: "bot" };
 const business = (p) =>
-  p === FLEX
+  p === PROTON ? PROTON_NAME : p === FLEX
     ? "优化 PallasKernels"
     : p === ADAPT
       ? "开源框架适配"
@@ -71,7 +72,7 @@ const groupOf = (w) =>
     ? [FLEX, LLO, ADAPT].includes(w.teamRecord.profile)
       ? w.teamRecord.profile
       : "local"
-    : [FLEX, LLO, ADAPT].includes(specOf(w)?.execution_profile_id)
+    : [FLEX, LLO, ADAPT, PROTON].includes(specOf(w)?.execution_profile_id)
       ? specOf(w).execution_profile_id
       : "local";
 const routeOf = (w, k) => specOf(w)?.budget?.models?.[k] || specOf(w)?.budget?.advisors?.[k];
@@ -138,9 +139,10 @@ function taskGroup(p, all) {
     closed = ui.fold?.[p];
   if (!tasks.length && (p === "local" || ui.query || ui.stateFilter || ui.mine || ui.attentionOnly))
     return "";
+  if (p === PROTON && !tasks.length) return "";
   const g = ui.templates.graphs[p];
   const opsMap = operationsByWorkId();
-  return `<section class="work-group ${p === ADAPT ? "amber" : p === LLO ? "blue" : p === "local" ? "neutral" : ""}"><div class="group-title"><button data-fold="${p}" aria-expanded="${!closed}">${icon("right")}<i>${profileIcon(p)}</i>${business(p)} <small>${tasks.length}</small></button>${g ? `<button data-run="${p}">${icon("plus")}新建任务</button>` : "<small>历史任务</small>"}</div>${
+  return `<section class="work-group ${p === ADAPT ? "amber" : p === LLO ? "blue" : p === "local" ? "neutral" : ""}"><div class="group-title"><button data-fold="${p}" aria-expanded="${!closed}">${icon("right")}<i>${profileIcon(p)}</i>${business(p)} <small>${tasks.length}</small></button>${p === PROTON ? `<button data-template="${PROTON}">查看模板</button>` : g ? `<button data-run="${p}">${icon("plus")}新建任务</button>` : "<small>历史任务</small>"}</div>${
     closed
       ? ""
       : !tasks.length
@@ -168,7 +170,7 @@ function taskGroup(p, all) {
                 load = c?.workload || {},
                 r = lastCheck(w),
                 a = ev(w, "dispatch").at(-1);
-              const info = isLlo(w)
+              const info = p === PROTON ? `CPU · ${load.total} 例` : isLlo(w)
                 ? r
                   ? `${r.success} / ${r.total} 通过`
                   : `${c?.workload?.tests?.length || 0} 个模块`
@@ -181,7 +183,7 @@ function taskGroup(p, all) {
                         ? `候选 ${a.request.heads.candidate} 头`
                         : targetLine(c)
                   : `${w.trials.length} / ${w.max_trials} 次`;
-              const repo = p === FLEX ? "PallasKernels" : isLlo(w) ? "LLOScope" : "本地实验";
+              const repo = p === PROTON ? "ProtonSamples" : p === FLEX ? "PallasKernels" : isLlo(w) ? "LLOScope" : "本地实验";
               const branch = [
                 load.baseBranch || (p === FLEX ? "perf/flex" : c?.base_revision?.slice(0, 9)),
                 load.branch,
@@ -251,7 +253,7 @@ function runList() {
         .includes((ui.query || "").trim().toLowerCase())
     );
   });
-  return `${[FLEX, LLO, ADAPT, "local"].map((p) => taskGroup(p, all)).join("") || `<p class="empty">${ui.attentionOnly ? "当前筛选下没有需关注的任务，运行面保持清晰。" : "没有匹配的任务。请调整搜索词或筛选条件。"}</p>`}`;
+  return `${[FLEX, LLO, ADAPT, PROTON, "local"].map((p) => taskGroup(p, all)).join("") || `<p class="empty">${ui.attentionOnly ? "当前筛选下没有需关注的任务，运行面保持清晰。" : "没有匹配的任务。请调整搜索词或筛选条件。"}</p>`}`;
 }
 
 function home() {
@@ -1318,6 +1320,7 @@ function buildEffectiveTemplateGraph(entry, draft) {
 function templateView() {
   const studioMode = ui.tplMode || "browse";
   const allProfiles = [FLEX, LLO, ADAPT];
+  if (ui.templates.catalog.some((e) => e.profile === PROTON)) allProfiles.push(PROTON);
   if (ui.templates.catalog.some((e) => e.profile === "custom-bot-dag")) {
     allProfiles.push("custom-bot-dag");
   }
@@ -1357,6 +1360,10 @@ function templateView() {
     return `<section class="page templates-page">${topHeader}${renderStructuredTemplateBuilder()}</section>`;
   }
 
+  const tabs = `<nav class="tabs template-tabs" aria-label="业务模板切换">${allProfiles.map((id) =>
+    `<button data-template="${id}" class="${p === id ? "active" : ""}">${profileIcon(id)}<span><b>${business(id)}</b><small>${ui.templates.catalog.filter((e) => e.profile === id).length} 个版本</small></span></button>`,
+  ).join("")}</nav>`;
+  if (p === PROTON) return protonTemplate(topHeader, tabs);
   const draft = ensureTemplateDraft(p, entry);
   const g = buildEffectiveTemplateGraph(entry, draft);
   const ss = stagesFor(g);
@@ -1483,12 +1490,7 @@ function templateView() {
 
   return `<section class="page templates-page">
     ${topHeader}
-    <nav class="tabs template-tabs" aria-label="业务模板切换">${allProfiles
-      .map(
-        (id) =>
-          `<button data-template="${id}" class="${p === id ? "active" : ""}">${profileIcon(id)}<span><b>${business(id)}</b><small>${ui.templates.catalog.filter((e) => e.profile === id).length} 个版本</small></span></button>`,
-      )
-      .join("")}</nav>
+    ${tabs}
     ${stats([
       ...metric,
       ["累计任务与复用", `${taskCount}`, `累计复用 ${usage.length} 次 Bot 调用`, "stack"],
@@ -2077,6 +2079,7 @@ function refreshStructuredPreview() {
 async function workspaceAction(el, w) {
   const d = el.dataset,
     a = latestAssets().find((x) => x.id === (d.edit || d.download || d.use || d.retire || d.asset));
+  if (d.action === "proton-create" || d.protonFile) return protonAction(d, w);
   if (d.action === "save-manifest")
     downloadJson(JSON.parse($("#snapshot").value), `${w.work_id}.json`);
   else if (d.action === "toggle-attention") {
@@ -2427,7 +2430,7 @@ async function workspaceAction(el, w) {
     ui.fold[d.fold] = !ui.fold[d.fold];
     render();
   } else if (d.action === "fold-all") {
-    ui.fold = Object.fromEntries([FLEX, LLO, ADAPT, "local"].map((k) => [k, !ui.fold?.[FLEX]]));
+    ui.fold = Object.fromEntries([FLEX, LLO, ADAPT, PROTON, "local"].map((k) => [k, !ui.fold?.[FLEX]]));
     render();
   } else if (d.source) {
     ui.source = d.source;

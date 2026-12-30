@@ -66,6 +66,27 @@ def set_windows_window_icon(window, icon_path: Path) -> None:
             user32.SendMessageW(hwnd, 0x0080, icon_size, icon)
 
 
+def trusted_executor(
+    store, *, code_handlers=None, agent_runner=None, cognitive=None, cognitive_scope=None
+):
+    """Dedicated service entry, not a desktop CLI mode or an HTTP endpoint.
+
+    The service host owns the environment, ledger and registered executors. Never
+    start a desktop server or use a client configuration in this process.
+    """
+    from fow.runtime import FowRuntime
+    from fow.trusted_execution import TrustedExecution
+
+    return FowRuntime(
+        store,
+        trusted_execution=TrustedExecution.from_deployment(os.environ),
+        code_handlers=code_handlers,
+        agent_runner=agent_runner,
+        cognitive=cognitive,
+        cognitive_scope=cognitive_scope,
+    )
+
+
 def main():
     # Keep this standalone process single-threaded inside BLAS for reproducible trials.
     for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):

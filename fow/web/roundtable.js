@@ -278,12 +278,24 @@ function openInviteRoundtableModal(w) {
   );
 }
 
+function openTaskRoundtable(workId) {
+  if (typeof workId !== "string" || !/^work_[0-9a-f]{12}$/.test(workId)) {
+    throw new Error("需要权威的本机任务 ID。未找到任务时不会打开圆桌。");
+  }
+  const work = byId(workId);
+  if (!work) throw new Error("任务不在当前工作区，无法打开圆桌。");
+  navigate("detail", workId);
+  return $("#roundtable-panel");
+}
+
 async function submitInviteRoundtable(workId, botId, reason) {
-  await api(`/runs/${workId}/roundtable/invite`, { botId, reason });
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const receipt = await api(`/runs/${workId}/roundtable/invite`, { botId, reason, requestId });
   if (dialog.open) dialog.close();
   await Promise.all([fetchRunEvents(workId, true), loadBotsData().catch(() => {})]);
   render();
-  $("#notice").textContent = "已邀请 Bot 加入任务大圆桌。";
+  $("#notice").textContent = receipt?.duplicate ? "Bot 已在任务大圆桌中。" : "已邀请 Bot 加入任务大圆桌。";
+  return receipt;
 }
 
 function renderArtifactsBrowser(w, compact = false) {
