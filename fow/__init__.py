@@ -4,7 +4,10 @@ from .bots import BotCatalog, BotEvent, builtin_catalog, pallaskernels_bot
 from .domain import BotDefinition, BotTemplateInstance, RunBot, TrialStatus, WorkStatus
 from .store import FowStore
 
+__version__ = "0.13.2"
+
 __all__ = [
+    "__version__",
     "BotDefinition",
     "BotCatalog",
     "BotEvent",

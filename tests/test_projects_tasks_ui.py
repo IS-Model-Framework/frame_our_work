@@ -365,7 +365,13 @@ def test_real_hub_and_desktop_proxy_projects_tasks_e2e(tmp_path, monkeypatch):
                 reader_page.close()
 
                 # 4b. Dark theme + narrow viewport screenshot (640x900)
-                page.locator('[data-action="toggle-theme"]').click()
+                page.locator('.sidebar-bottom [data-view="settings"]').click()
+                dark_btn = page.locator('.appearance-settings [data-action="set-theme"][data-theme-mode="dark"]')
+                dark_btn.wait_for()
+                dark_btn.click()
+                assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
+                page.locator('nav [data-view="projects"]').click()
+                page.locator(".pt-project-card").first.wait_for()
                 page.set_viewport_size({"width": 640, "height": 900})
                 page.wait_for_timeout(150)
                 overflow = page.evaluate(

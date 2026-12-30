@@ -73,6 +73,10 @@ class DesktopRuntime:
 
     def dispatch(self, method, path, body):
         route = urlsplit(path).path.rstrip("/")
+        if route == "/api/v2/app/update" and method == "GET":
+            from .update import update_status
+
+            return 200, update_status()
         if route == "/api/v2/server/config":
             if method == "GET":
                 return 200, self.config_payload()

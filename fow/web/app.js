@@ -10,14 +10,53 @@ const esc = (value) =>
 
 document.querySelectorAll("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
 
-function syncThemeToggle() {
-  const toggle = $(".theme-toggle");
-  if (!toggle) return;
-  const dark = document.documentElement.dataset.theme === "dark";
-  toggle.innerHTML = `${icon(dark ? "sun" : "moon")}<span class="theme-label">${dark ? "浅色模式" : "深色模式"}</span>`;
-  toggle.setAttribute("aria-pressed", String(dark));
+function currentThemeMode() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
-syncThemeToggle();
+
+function syncThemeControls() {
+  const mode = currentThemeMode();
+  const dark = mode === "dark";
+  document.querySelectorAll('[data-action="set-theme"]').forEach((btn) => {
+    const active = btn.dataset.themeMode === mode;
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("active", active);
+  });
+  document.querySelectorAll("[data-theme-status]").forEach((el) => {
+    el.textContent = `当前：${dark ? "深色模式" : "浅色模式"}`;
+  });
+}
+
+async function setThemeMode(mode) {
+  const nextDark = mode === "dark";
+  const applyTheme = () => {
+    const prev = document.documentElement.dataset.theme || "";
+    if (nextDark) document.documentElement.dataset.theme = "dark";
+    else delete document.documentElement.dataset.theme;
+    syncThemeControls();
+    return prev;
+  };
+  if (window.fowFeedback?.runOptimistic) {
+    await window.fowFeedback.runOptimistic({
+      apply: applyTheme,
+      commit: () => {
+        localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
+      },
+      rollback: (prev) => {
+        if (prev) document.documentElement.dataset.theme = prev;
+        else delete document.documentElement.dataset.theme;
+        syncThemeControls();
+      },
+      errorTitle: "主题偏好未能写入本机存储",
+    });
+  } else {
+    applyTheme();
+    try {
+      localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
+    } catch (_) {}
+  }
+}
+syncThemeControls();
 
 const ui = {
   view: "home",
@@ -38,6 +77,7 @@ const ui = {
   opsFilter: "all",
   attentionOnly: false,
   model: null,
+  update: null,
   appVersion: "0.13.4",
   parent: null,
   serverSession: null,
@@ -308,7 +348,7 @@ function isNonBlockingControl(source) {
       d.testModel != null ||
       d.zoom != null ||
       [
-        "toggle-theme",
+        "set-theme",
         "close-inspector",
         "toggle-attention",
         "close",
@@ -434,8 +474,8 @@ function shell() {
     ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
     : ui.devMode
       ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
-      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.12")}</small></div>`;
-  syncThemeToggle();
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.2")}</small></div>`;
+  syncThemeControls();
 }
 
 let timer,
@@ -568,6 +608,7 @@ function captureFocusSelector() {
     "data-tpl-node",
     "data-select",
     "data-monitor-panel",
+    "data-theme-mode",
     "data-action",
     "data-bot-select",
     "name",
@@ -973,34 +1014,23 @@ async function handle(el) {
   const { view, id, action: name, tab, select } = el.dataset,
     w = current();
   switch (name) {
-    case "toggle-theme": {
-      const nextDark = document.documentElement.dataset.theme !== "dark";
-      const applyTheme = () => {
-        const prev = document.documentElement.dataset.theme || "";
-        if (nextDark) document.documentElement.dataset.theme = "dark";
-        else delete document.documentElement.dataset.theme;
-        syncThemeToggle();
-        return prev;
-      };
-      if (window.fowFeedback?.runOptimistic) {
-        await window.fowFeedback.runOptimistic({
-          apply: applyTheme,
-          commit: () => {
-            localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
-          },
-          rollback: (prev) => {
-            if (prev) document.documentElement.dataset.theme = prev;
-            else delete document.documentElement.dataset.theme;
-            syncThemeToggle();
-          },
-          errorTitle: "主题偏好未能写入本机存储",
-        });
+    case "install-update": {
+      const update = ui.update;
+      if (!update?.available) return;
+      if (window.pywebview?.api?.install_update) {
+        await window.pywebview.api.install_update(update);
+        window.fowFeedback?.toast({ variant: "ok", message: "更新已开始安装，应用即将重启。" });
+      } else if (update.installerUrl) {
+        window.open(update.installerUrl, "_blank", "noopener");
+        window.fowFeedback?.toast({ variant: "ok", message: "已打开最新安装包，请完成安装。" });
       } else {
-        applyTheme();
-        try {
-          localStorage.setItem("fow.theme", nextDark ? "dark" : "light");
-        } catch (_) {}
+        throw new Error("更新包地址不可用");
       }
+      return;
+    }
+    case "set-theme": {
+      const mode = el.dataset.themeMode === "dark" ? "dark" : "light";
+      await setThemeMode(mode);
       return;
     }
     case "dev-entry":
@@ -1247,6 +1277,7 @@ async function handle(el) {
         ui.providers = (await api("/models")).providers;
         ui.flex = await api("/flex");
         ui.templates = await api("/templates");
+        ui.update = await api("/app/update").catch((e) => ({ available: false, error: e.message }));
         await Promise.all([
           loadBotsData().catch(() => {}),
           loadMonitorData().catch(() => {}),
@@ -1376,7 +1407,7 @@ async function startWorkspace() {
       return;
     }
     document.body.classList.remove("sign-in");
-    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes] = await Promise.all([
+    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes, update] = await Promise.all([
       api("/health"),
       api("/models"),
       api("/flex"),
@@ -1385,8 +1416,10 @@ async function startWorkspace() {
       api("/bots").catch(() => ({ bots: [] })),
       api("/bots/activity").catch(() => null),
       api("/runs/compare").catch(() => null),
+      api("/app/update").catch((e) => ({ available: false, error: e.message })),
     ]);
     ui.model = health.model;
+    ui.update = update;
     ui.appVersion = health.version || "0.13.4";
     ui.providers = models.providers;
     ui.flex = flex;

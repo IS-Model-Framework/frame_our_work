@@ -28,6 +28,7 @@ from ..packed.campaign import PROFILE, Flex
 from ..packed.workspace import sky
 from ..runtime import FowRuntime, check_budget
 from ..store import FowStore, StoreError
+from ..update import APP_VERSION, update_status
 
 _BOT_AVATAR_ID = re.compile(r"avatar-(?:0[1-9]|1[0-9]|20)\Z")
 _BOT_CLOCK_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
@@ -456,6 +457,7 @@ class FowApi:
                     return 200, {
                         "ok": True,
                         "product": "frame-our-work",
+                        "version": APP_VERSION,
                         "mode": "local",
                         "profiles": [
                             cpu.PROFILE,
@@ -465,6 +467,8 @@ class FowApi:
                         ],
                         "model": self.model,
                     }
+                if route == ["app", "update"]:
+                    return 200, update_status()
                 if route == ["overview"]:
                     local = self.store.overview(self.team_id) | {
                         "runningId": self.executor.active,
