@@ -430,7 +430,7 @@ function createForm() {
       el.dataset.auto = defaults[i];
     }
     const branches = Object.entries(desc.branches || {}),
-      base =
+      preferredBase =
         d?.baseBranch ||
         (flex
           ? "perf/flex"
@@ -439,10 +439,16 @@ function createForm() {
             : branches.find(
                 ([, rev]) =>
                   rev === (seed ? specOf(byId(seed.workId))?.base_revision : desc.revision),
-              )?.[0] || "main");
+              )?.[0] || "main"),
+      base = branches.some(([name]) => name === preferredBase)
+        ? preferredBase
+        : branches.find(([, rev]) => rev === desc.revision)?.[0] || branches[0]?.[0] || "";
+    const branchOptions = branches.length
+      ? branches.map(([b, r]) => choiceOption(b, `${b} · ${r.slice(0, 8)}`, base)).join("")
+      : '<option value="">未检测到本地分支</option>';
     $("#repo-fields").innerHTML =
       llo || flex
-        ? `<div class="pair"><label>仓库<select name="repo" title="${esc(desc.repo)}">${choiceOption(desc.repo, flex ? "PallasKernels" : "LLOScope", desc.repo)}</select></label><label>基准分支<select name="baseBranch">${branches.map(([b, r]) => choiceOption(b, `${b} · ${r.slice(0, 8)}`, base)).join("")}</select></label></div>${flex || adapt ? `<label>新实验分支<input name="branch" value="${esc(d?.branch || "fow/" + form.wid)}" required></label><small class="repo-note">${adapt ? "首次验收时自动创建工作树。按冻结提交验收，不包含未提交的改动。" : "Packed16 需要 perf/flex 的 16 头基线。准备作业时自动创建独立工作树。"}</small>` : '<small class="repo-note">只读验收，仅使用该提交的源码与测试。</small>'}`
+        ? `<div class="pair"><label>本地仓库<input name="repo" value="${esc(desc.repo)}" readonly></label><label>基准分支<select name="baseBranch" ${branches.length ? "" : "disabled"}>${branchOptions}</select></label></div>${flex || adapt ? `<label>分支<input name="branch" list="local-branches-${form.wid}" value="${esc(d?.branch || "fow/" + form.wid)}" required></label><datalist id="local-branches-${form.wid}">${branches.map(([b]) => `<option value="${esc(b)}"></option>`).join("")}</datalist><small class="repo-note">${adapt ? "首次验收时自动创建工作树。按冻结提交验收，不包含未提交的改动。" : "Packed16 需要 perf/flex 的 16 头基线。准备作业时自动创建独立工作树。"}</small>` : '<small class="repo-note">只读验收，仅使用该提交的源码与测试。</small>'}`
         : "";
     $("#params").innerHTML = llo
       ? `<label>验收范围<select name="suite">${Object.entries(desc.suites)
@@ -1780,6 +1786,12 @@ function modelView() {
   const i = ui.providers.indexOf(source),
     selected = source?.models.includes(ui.testModel) ? ui.testModel : source?.models[0];
   const probeEfforts = source ? effortValues(source, selected) : [];
+  const update = ui.update || {};
+  const updatePanel = update.available
+    ? `<section class="source-panel app-update" role="status"><div><h2>Update version / 更新版本</h2><p class="sub">发现新版本 v${esc(update.version)}，可直接获取并安装 Windows App。</p>${update.releaseNotes ? `<small>${esc(update.releaseNotes)}</small>` : ""}</div><div class="actions"><button type="button" class="primary" data-action="install-update">Update version / 更新版本</button></div></section>`
+    : update.error
+      ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">${esc(update.error)}</p></div></section>`
+      : "";
   return `<section class="page connections">
     <div class="heading">
       <div>
@@ -1792,6 +1804,7 @@ function modelView() {
     </div>
      ${appearanceSettingsView()}
      ${authSettingsView()}
+     ${updatePanel}
      ${
       source
         ? `<div class="source-panel">

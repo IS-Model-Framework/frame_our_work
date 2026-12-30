@@ -77,7 +77,8 @@ const ui = {
   opsFilter: "all",
   attentionOnly: false,
   model: null,
-  appVersion: "0.13.1",
+  appVersion: "0.13.2",
+  update: null,
   parent: null,
   serverSession: null,
   authConfig: null,
@@ -473,7 +474,7 @@ function shell() {
     ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
     : ui.devMode
       ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
-      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.1")}</small></div>`;
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.2")}</small></div>`;
   syncThemeControls();
 }
 
@@ -1013,6 +1014,20 @@ async function handle(el) {
   const { view, id, action: name, tab, select } = el.dataset,
     w = current();
   switch (name) {
+    case "install-update": {
+      const update = ui.update;
+      if (!update?.available) return;
+      if (window.pywebview?.api?.install_update) {
+        await window.pywebview.api.install_update(update);
+        window.fowFeedback?.toast({ variant: "ok", message: "更新已开始安装，应用即将重启。" });
+      } else if (update.installerUrl) {
+        window.open(update.installerUrl, "_blank", "noopener");
+        window.fowFeedback?.toast({ variant: "ok", message: "已打开最新安装包，请完成安装。" });
+      } else {
+        throw new Error("更新包地址不可用");
+      }
+      return;
+    }
     case "set-theme": {
       const mode = el.dataset.themeMode === "dark" ? "dark" : "light";
       await setThemeMode(mode);
@@ -1262,6 +1277,7 @@ async function handle(el) {
         ui.providers = (await api("/models")).providers;
         ui.flex = await api("/flex");
         ui.templates = await api("/templates");
+        ui.update = await api("/app/update").catch((e) => ({ available: false, error: e.message }));
         await Promise.all([
           loadBotsData().catch(() => {}),
           loadMonitorData().catch(() => {}),
@@ -1391,7 +1407,7 @@ async function startWorkspace() {
       return;
     }
     document.body.classList.remove("sign-in");
-    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes] = await Promise.all([
+    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes, update] = await Promise.all([
       api("/health"),
       api("/models"),
       api("/flex"),
@@ -1400,9 +1416,11 @@ async function startWorkspace() {
       api("/bots").catch(() => ({ bots: [] })),
       api("/bots/activity").catch(() => null),
       api("/runs/compare").catch(() => null),
+      api("/app/update").catch((e) => ({ available: false, error: e.message })),
     ]);
     ui.model = health.model;
-    ui.appVersion = health.version || "0.13.1";
+    ui.appVersion = health.version || "0.13.2";
+    ui.update = update;
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
