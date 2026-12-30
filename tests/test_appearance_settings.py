@@ -59,13 +59,13 @@ def test_sidebar_theme_toggle_removed_and_version_is_0131(live_server):
     assert "外观设置" in ws
     assert 'data-theme-mode="light"' in ws
     assert 'data-theme-mode="dark"' in ws
-    assert fow.__version__ == "0.13.3"
+        assert fow.__version__ == "0.13.4"
 
     base = f"http://127.0.0.1:{live_server.server_port}"
     with urlopen(f"{base}/api/v2/health") as resp:
         health = json.loads(resp.read().decode("utf-8"))
     assert health["ok"] is True
-    assert health["version"] == "0.13.3"
+        assert health["version"] == "0.13.4"
 
 
 def test_appearance_settings_light_and_dark_switching_and_persistence(live_server):
@@ -96,7 +96,7 @@ def test_appearance_settings_light_and_dark_switching_and_persistence(live_serve
             assert page.locator(".sidebar .theme-toggle").count() == 0
             assert page.locator('.sidebar [data-action="toggle-theme"]').count() == 0
             assert "深色模式" not in page.locator(".sidebar").inner_text()
-            assert "v0.13.3" in page.locator("#local").inner_text()
+                assert "v0.13.4" in page.locator("#local").inner_text()
 
             # Open Settings -> verify Appearance Settings section with both Light and Dark options
             page.locator('.sidebar-bottom [data-view="settings"]').click()
