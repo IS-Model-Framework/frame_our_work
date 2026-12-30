@@ -448,7 +448,7 @@ function createForm() {
       : '<option value="">未检测到本地分支</option>';
     $("#repo-fields").innerHTML =
       llo || flex
-        ? `<div class="pair"><label>本地仓库<input name="repo" value="${esc(desc.repo)}" readonly></label><label>基准分支<select name="baseBranch" ${branches.length ? "" : "disabled"}>${branchOptions}</select></label></div>${flex || adapt ? `<label>分支<input name="branch" list="local-branches-${form.wid}" value="${esc(d?.branch || "fow/" + form.wid)}" required></label><datalist id="local-branches-${form.wid}">${branches.map(([b]) => `<option value="${esc(b)}"></option>`).join("")}</datalist><small class="repo-note">${adapt ? "首次验收时自动创建工作树。按冻结提交验收，不包含未提交的改动。" : "Packed16 需要 perf/flex 的 16 头基线。准备作业时自动创建独立工作树。"}</small>` : '<small class="repo-note">只读验收，仅使用该提交的源码与测试。</small>'}`
+        ? `<div class="pair"><label>本地仓库<select name="repo" title="${esc(desc.repo)}">${choiceOption(desc.repo, flex ? "PallasKernels" : "LLOScope", desc.repo)}</select></label>${adapt ? `<label>基准分支<select name="baseBranch">${branches.map(([b, r]) => choiceOption(b, `${b} · ${r.slice(0, 8)}`, base)).join("")}</select></label>` : ""}</div>${flex || adapt ? `<label>分支<input name="branch" list="local-branches-${form.wid}" value="${esc(d?.branch || "fow/" + form.wid)}" required></label><datalist id="local-branches-${form.wid}">${branches.map(([b]) => `<option value="${esc(b)}"></option>`).join("")}</datalist><small class="repo-note">${adapt ? "首次验收时自动创建工作树。按冻结提交验收，不包含未提交的改动。" : "Packed16 固定使用已验证的 perf/flex 基线；这里只选择实验分支。"}</small>` : '<small class="repo-note">只读验收，仅使用该提交的源码与测试。</small>'}`
         : "";
     $("#params").innerHTML = llo
       ? `<label>验收范围<select name="suite">${Object.entries(desc.suites)
@@ -516,8 +516,8 @@ function formSpec(form, editing) {
     objective: f.get("objective"),
     maxTrials: [LLO, ADAPT].includes(p) ? 1 : Number(f.get("budget")),
   };
-  if ([LLO, FLEX, ADAPT].includes(p))
-    Object.assign(data, { repo: f.get("repo"), baseBranch: f.get("baseBranch") });
+  if ([LLO, FLEX, ADAPT].includes(p)) Object.assign(data, { repo: f.get("repo") });
+  if (p === ADAPT) data.baseBranch = f.get("baseBranch");
   if ([LLO, ADAPT].includes(p)) {
     data.suite = f.get("suite");
     if (p === ADAPT) data.branch = f.get("branch");

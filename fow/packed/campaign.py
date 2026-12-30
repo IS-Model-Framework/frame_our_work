@@ -62,11 +62,12 @@ class Flex:
     def freeze(self, w, data, models, *, preview=False):
         desc = self.workspace.describe()
         ensure(desc["supported"], "需要本地 perf/flex@9779d7de")
-        base = data.get("baseBranch", "perf/flex")
+        # Flex has one fixed base revision; only the experiment branch is user-selected.
+        base = "perf/flex"
         branch = data.get("branch") or "fow/" + w["work_id"]
         ensure(data.get("repo", desc["repo"]) == desc["repo"], "请选择已注册的 PallasKernels 仓库")
         ensure(
-            desc["branches"].get(base) == REVISION,
+            desc["revision"] == REVISION,
             "该分支没有 Packed16 的 16 头基线，请选择 perf/flex @ 9779d7de。",
         )
         ensure(

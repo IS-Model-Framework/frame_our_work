@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 import zipfile
 from pathlib import Path
 
@@ -13,6 +14,70 @@ from fow.packed.bridge import job_number
 from fow.packed.campaign import PROFILE, last
 from fow.packed.workspace import CONFIG, git
 from fow.store import FowStore, StoreError
+
+
+def _git_fixture_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    target = repo / CONFIG
+    target.parent.mkdir(parents=True)
+    target.write_text("packed: {}\n")
+    git(repo, "add", ".")
+    git(
+        repo,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    return repo, git(repo, "rev-parse", "HEAD")
+
+
+def test_describe_lists_local_branches_without_a_checked_out_perf_branch(tmp_path, monkeypatch):
+    repo, revision = _git_fixture_repo(tmp_path)
+    monkeypatch.setenv("FOW_PALLAS_REPO", str(repo))
+    monkeypatch.setattr(workspace, "REVISION", revision)
+
+    desc = workspace.Workspace().describe()
+
+    assert desc["supported"] is True
+    assert desc["branches"] == {"main": revision}
+
+
+def test_empty_legacy_base_branch_does_not_block_contract_preview(tmp_path, monkeypatch):
+    repo, revision = _git_fixture_repo(tmp_path)
+    monkeypatch.setenv("FOW_PALLAS_REPO", str(repo))
+    monkeypatch.setattr(workspace, "REVISION", revision)
+    monkeypatch.setattr(campaign, "REVISION", revision)
+    store = FowStore(tmp_path / "state.db")
+    api = FowApi(store)
+    try:
+        status, work = api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "title": "Flex",
+                "objective": "Faster",
+                "profile": PROFILE,
+                "maxTrials": 1,
+                "targetRatio": 0.95,
+                "minRooflinePct": 0,
+                "repo": os.path.realpath(repo),
+                "baseBranch": "",
+                "branch": "fow/contract-preview",
+            },
+        )
+        assert status == 201, work
+        assert work["draft"]["preview"]["workload"]["baseBranch"] == "perf/flex"
+    finally:
+        api.executor.close()
+        store.close()
 
 
 def test_roofline_is_per_case():

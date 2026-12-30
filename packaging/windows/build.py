@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.13.3"
+VERSION = "0.13.4-local-20261230"
 DIST = ROOT / "packaging" / "dist" / "windows" / VERSION
 INSTALLER_NAME = f"Frame-Our-Work-{VERSION}-Setup.exe"
 DEFAULT_DOWNLOAD_URL = (

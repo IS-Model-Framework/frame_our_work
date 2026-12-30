@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-APP_VERSION = "0.13.3"
+APP_VERSION = "0.13.4"
 UPDATE_MANIFEST_ENV = "FOW_UPDATE_MANIFEST"
 UPDATE_MANIFEST_URL_ENV = "FOW_UPDATE_MANIFEST_URL"
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")

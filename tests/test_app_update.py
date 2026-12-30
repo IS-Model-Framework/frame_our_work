@@ -18,7 +18,9 @@ from fow.update import APP_VERSION, update_status
 def test_create_form_uses_one_local_repository_and_branch_source():
     source = (Path(__file__).parents[1] / "fow/web/workspace.js").read_text(encoding="utf-8")
 
-    assert 'label>本地仓库<input name="repo"' in source
+    assert 'label>本地仓库<select name="repo"' in source
+    assert 'adapt ? `<label>基准分支' in source
+    assert 'Packed16 固定使用已验证的 perf/flex 基线' in source
     assert 'label>分支<input name="branch" list="local-branches-' in source
     assert 'const branchOptions = branches.length' in source
     app = (Path(__file__).parents[1] / "fow/web/app.js").read_text(encoding="utf-8")
@@ -30,8 +32,8 @@ def test_update_status_reports_new_manifest(monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.4",
-                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.4-Setup.exe",
+                "version": "0.13.5",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.5-Setup.exe",
                 "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
                 "sha256": "a" * 64,
                 "sizeBytes": 1234,
@@ -43,7 +45,7 @@ def test_update_status_reports_new_manifest(monkeypatch):
     result = update_status()
 
     assert result["available"] is True
-    assert result["currentVersion"] == APP_VERSION == "0.13.3"
+    assert result["currentVersion"] == APP_VERSION == "0.13.4"
     assert result["sizeBytes"] == 1234
     assert result["installerUrl"].endswith("Setup.exe")
 
@@ -74,7 +76,7 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.4",
+                "version": "0.13.5",
                 "installerUrl": "https://example.test/app.exe",
                 "sha256": "b" * 64,
                 "sizeBytes": 10,
@@ -228,7 +230,7 @@ def test_setup_start_failure_is_reported(installer_server, monkeypatch):
 
 
 def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatch):
-    installer = tmp_path / "Frame-Our-Work-0.13.3-Setup.exe"
+    installer = tmp_path / "Frame-Our-Work-0.13.4-local-20261230-Setup.exe"
     payload = b"real installer artifact"
     installer.write_bytes(payload)
     monkeypatch.setenv("FOW_UPDATE_INSTALLER_URL", "https://release.example.test/setup.exe")
@@ -236,7 +238,7 @@ def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatc
 
     manifest = build["build_manifest"](installer)
 
-    assert manifest["version"] == "0.13.3"
+    assert manifest["version"] == "0.13.4-local-20261230"
     assert manifest["installerUrl"] == "https://release.example.test/setup.exe"
     assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
     assert manifest["sizeBytes"] == len(payload)

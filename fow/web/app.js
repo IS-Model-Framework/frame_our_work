@@ -77,8 +77,8 @@ const ui = {
   opsFilter: "all",
   attentionOnly: false,
   model: null,
-  appVersion: "0.13.3",
   update: null,
+  appVersion: "0.13.4",
   parent: null,
   serverSession: null,
   authConfig: null,
@@ -1418,8 +1418,8 @@ async function startWorkspace() {
       api("/app/update").catch((e) => ({ available: false, error: e.message })),
     ]);
     ui.model = health.model;
-    ui.appVersion = health.version || "0.13.3";
     ui.update = update;
+    ui.appVersion = health.version || "0.13.4";
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
