@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -20,6 +22,89 @@ from .domain import canonical_json, digest_json
 from .store import StoreError
 
 STAGES = ("initial", "feedback", "diagnose")
+LOCAL_PROVIDER_SOURCES = frozenset({"local_llm", "local_tool", "team_hub"})
+
+
+@dataclass(frozen=True)
+class LocalBotBinding:
+    """Account-local runtime binding; credentials never belong in this value."""
+
+    bot_id: str
+    bot_version: int
+    account_scope: str
+    source: str
+    local_ref: str
+    model: str | None = None
+    binding_id: str = field(init=False)
+
+    def __post_init__(self):
+        if not isinstance(self.bot_id, str) or not self.bot_id.strip():
+            raise StoreError("bot_id is required for local binding")
+        if type(self.bot_version) is not int or self.bot_version < 1:
+            raise StoreError("bot_version must be a positive integer")
+        if not isinstance(self.account_scope, str) or not self.account_scope.strip():
+            raise StoreError("account_scope is required for local binding")
+        if self.source not in LOCAL_PROVIDER_SOURCES:
+            raise StoreError("source must be local_llm, local_tool or team_hub")
+        if (
+            not isinstance(self.local_ref, str)
+            or not self.local_ref.strip()
+            or "/" in self.local_ref
+            or "\\" in self.local_ref
+        ):
+            raise StoreError("local_ref must be a local provider identifier")
+        if self.model is not None and (not isinstance(self.model, str) or not self.model.strip()):
+            raise StoreError("model must be a non-empty string or null")
+        object.__setattr__(
+            self,
+            "binding_id",
+            "bind_"
+            + digest_json(
+                [
+                    self.bot_id,
+                    self.bot_version,
+                    self.account_scope,
+                    self.source,
+                    self.local_ref,
+                    self.model,
+                ]
+            )[:24],
+        )
+
+    def to_dict(self) -> dict[str, str | int | None]:
+        return {
+            "bindingId": self.binding_id,
+            "botId": self.bot_id,
+            "botVersion": self.bot_version,
+            "accountScope": self.account_scope,
+            "source": self.source,
+            "localRef": self.local_ref,
+            "model": self.model,
+        }
+
+
+@dataclass(frozen=True)
+class PreflightResult:
+    ok: bool
+    code: str
+    source: str
+    bot_id: str
+    bot_version: int
+    binding_id: str | None = None
+    model: str | None = None
+    details: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "code": self.code,
+            "source": self.source,
+            "botId": self.bot_id,
+            "botVersion": self.bot_version,
+            "bindingId": self.binding_id,
+            "model": self.model,
+            "details": dict(self.details),
+        }
 
 
 def codex_cli():
@@ -387,7 +472,134 @@ class Providers:
     def __init__(self, home=None):
         self.home = home or Path.home()
         self.manual = {}
+        self.bindings: dict[tuple[str, str, int], LocalBotBinding] = {}
         self.login_process = None
+
+    def bind(
+        self,
+        bot_id: str,
+        version: int,
+        account_scope: str,
+        source: str,
+        local_ref: str,
+        model: str | None = None,
+    ) -> LocalBotBinding:
+        """Bind one Bot/version to one account-local provider explicitly."""
+        binding = LocalBotBinding(
+            bot_id=bot_id,
+            bot_version=version,
+            account_scope=account_scope,
+            source=source,
+            local_ref=local_ref,
+            model=model,
+        )
+        self.bindings[(binding.account_scope, binding.bot_id, binding.bot_version)] = binding
+        return binding
+
+    @staticmethod
+    def _bot_identity(bot) -> tuple[str, int, str, str | None]:
+        if isinstance(bot, Mapping):
+            bot_id = bot.get("botId", bot.get("bot_id"))
+            version = bot.get("version")
+            mode = bot.get("executionMode", bot.get("execution_mode", "agent"))
+            runtime = bot.get("runtime") if isinstance(bot.get("runtime"), Mapping) else {}
+            model = bot.get("model", runtime.get("model"))
+        else:
+            bot_id = getattr(bot, "bot_id", None)
+            version = getattr(bot, "version", None)
+            mode = getattr(bot, "execution_mode", "agent")
+            model = getattr(bot, "model", None)
+        if not isinstance(bot_id, str) or not bot_id.strip():
+            raise StoreError("bot_id is required for preflight")
+        if type(version) is not int or version < 1:
+            raise StoreError("bot version must be a positive integer")
+        return bot_id, version, str(mode), model if isinstance(model, str) else None
+
+    def preflight(self, bot, account_scope: str, binding=None) -> PreflightResult:
+        """Check an explicit account-local binding without invoking a provider."""
+        bot_id, version, mode, bot_model = self._bot_identity(bot)
+        if not isinstance(account_scope, str) or not account_scope.strip():
+            raise StoreError("trusted account_scope is required for preflight")
+        if mode == "code_only":
+            return PreflightResult(True, "ready", "code_only", bot_id, version)
+        if mode != "agent":
+            return PreflightResult(False, "unsupported_execution_mode", "unknown", bot_id, version)
+
+        if binding is None:
+            binding = self.bindings.get((account_scope, bot_id, version))
+        elif isinstance(binding, Mapping):
+            binding = LocalBotBinding(
+                bot_id=binding.get("botId", binding.get("bot_id")),
+                bot_version=binding.get("botVersion", binding.get("bot_version", version)),
+                account_scope=binding.get("accountScope", binding.get("account_scope")),
+                source=binding.get("source"),
+                local_ref=binding.get("localRef", binding.get("local_ref")),
+                model=binding.get("model"),
+            )
+        if binding is None:
+            return PreflightResult(False, "missing_binding", "unknown", bot_id, version)
+        if (
+            binding.bot_id != bot_id
+            or binding.bot_version != version
+            or binding.account_scope != account_scope
+        ):
+            return PreflightResult(False, "binding_mismatch", binding.source, bot_id, version)
+        if binding.source == "team_hub":
+            return PreflightResult(
+                False,
+                "team_hub_not_local",
+                "team_hub",
+                bot_id,
+                version,
+                binding.binding_id,
+                binding.model,
+            )
+
+        sources = self.sources()
+        provider = sources.get(binding.local_ref)
+        if provider is None:
+            if binding.source == "local_tool" and not codex_cli():
+                return PreflightResult(
+                    False, "missing_cli", "local_tool", bot_id, version, binding.binding_id
+                )
+            return PreflightResult(
+                False,
+                "provider_unavailable",
+                binding.source,
+                bot_id,
+                version,
+                binding.binding_id,
+                binding.model or bot_model,
+            )
+        expected_wire = "cli" if binding.source == "local_tool" else None
+        if expected_wire and provider.get("wire") != expected_wire:
+            return PreflightResult(False, "provider_source_mismatch", binding.source, bot_id, version)
+        if not expected_wire and provider.get("wire") not in ("chat", "responses", "anthropic", "gemini"):
+            return PreflightResult(False, "provider_unavailable", binding.source, bot_id, version)
+        if binding.source == "local_tool" and not provider.get("cli"):
+            return PreflightResult(False, "missing_cli", "local_tool", bot_id, version, binding.binding_id)
+        model = binding.model or bot_model
+        if not model:
+            return PreflightResult(False, "missing_model", binding.source, bot_id, version, binding.binding_id)
+        if model not in provider.get("models", ()):
+            return PreflightResult(
+                False,
+                "missing_model",
+                binding.source,
+                bot_id,
+                version,
+                binding.binding_id,
+                model,
+            )
+        return PreflightResult(
+            True,
+            "ready",
+            binding.source,
+            bot_id,
+            version,
+            binding.binding_id,
+            model,
+        )
 
     def account(self, launch=False):
         cli = codex_cli()

@@ -74,12 +74,18 @@ class FowRuntime:
         code_handlers=None,
         agent_runner=None,
         event_sink=None,
+        cognitive=None,
+        cognitive_scope=None,
+        trusted_execution=None,
     ):
         self.store = store
         self.harness = harness or SimulatedPallasHarness()
         self.code_handlers = dict(code_handlers or {})
         self.agent_runner = agent_runner
         self.event_sink = event_sink
+        self.cognitive = cognitive
+        self.cognitive_scope = cognitive_scope
+        self.trusted_execution = trusted_execution
 
     def _graph_run(self, work):
         if (
@@ -87,7 +93,16 @@ class FowRuntime:
             or work["contract"]["execution_profile_id"] != self.harness.profile_id
         ):
             raise StoreError("wrong execution profile")
-        return RunGraph(work, self.store, self.code_handlers, self.agent_runner, self.event_sink)
+        return RunGraph(
+            work,
+            self.store,
+            self.code_handlers,
+            self.agent_runner,
+            self.event_sink,
+            self.cognitive,
+            self.cognitive_scope,
+            self.trusted_execution,
+        )
 
     def _advance_graph(self, work, run):
         state = run.advance()

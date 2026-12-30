@@ -142,20 +142,28 @@ def test_real_serve_bot_avatars_match_monitor_center_and_readonly_lock(live_serv
             assert page.locator("[data-bot-creator]").inner_text().strip() == "系统内置"
             assert "null" not in page.locator(".bot-drawer").inner_text().lower()
 
-            # 2. Verify Create Bot modal 20-avatar picker and read-only lock on un-upgraded df89e6b.
+            # 2. Verify Create Bot modal compact 20-avatar popover & 3-tab flow.
             page.locator('[data-action="new-bot"]').click()
             page.locator("#create-bot-form").wait_for()
+            assert page.locator("#bot-avatar-picker").is_hidden()
+            page.locator("#bot-avatar-trigger").click()
+            page.locator("#bot-avatar-picker").wait_for(state="visible")
             assert page.locator("#bot-avatar-picker .avatar-tile[data-avatar-pick^='avatar-']").count() == 20
+            assert page.locator("#bot-avatar-picker .bot-avatar-auto-btn").count() == 1
             page.wait_for_function(
                 """() => {
                   const imgs = [...document.querySelectorAll('#bot-avatar-picker .bot-avatar img')];
                   return imgs.length === 20 && imgs.every(img => img.complete && img.naturalWidth > 0);
                 }"""
             )
-            page.locator('#create-bot-form input[name="name"]').fill("本地验收只读检查 Bot")
-            page.locator('#create-bot-form input[name="bot_id"]').fill("local-ro-check")
-            page.locator('#create-bot-form textarea[name="soul"]').fill("检查未开放编辑接口时的只读锁定。")
             page.locator('#bot-avatar-picker [data-avatar-pick="avatar-07"]').click()
+            assert page.locator("#bot-avatar-picker").is_hidden()
+            page.locator('#create-bot-form input[name="name"]').fill("本地验收只读检查 Bot")
+            page.locator('#create-bot-form [data-soul-mode="free"]').click()
+            page.locator('#create-bot-form textarea[name="soul"]').fill("检查未开放编辑接口时的只读锁定。")
+            page.locator('#create-bot-form [data-bot-tab="cognitive"]').click()
+            page.locator("#bot-advanced-details > summary").click()
+            page.locator('#create-bot-form input[name="bot_id"]').fill("local-ro-check")
             page.locator('[data-action="submit-new-bot"]').click()
             page.locator('#create-bot-form').wait_for(state="hidden")
 
@@ -163,6 +171,13 @@ def test_real_serve_bot_avatars_match_monitor_center_and_readonly_lock(live_serv
             assert page.locator(".bot-drawer h2").inner_text().strip() == "本地验收只读检查 Bot"
             assert page.locator('.bot-drawer [data-bot-edit="local-ro-check"]').is_visible()
             assert page.locator("[data-bot-creator]").inner_text().strip() == "local-user"
+
+            # Reload page and verify created Bot + avatar persist across reopen.
+            page.reload()
+            page.locator('nav [data-view="bots"]').click()
+            page.locator('[data-bot-select="local-ro-check"]').click()
+            assert page.locator(".bot-drawer .bot-drawer-avatar").get_attribute("data-avatar-id") == "avatar-07"
+            assert page.locator('.bot-drawer [data-bot-edit="local-ro-check"]').is_visible()
 
             # 3. Verify Monitor Center uses the exact same avatar IDs for the exact same Bots.
             page.locator('nav [data-view="monitor"]').click()
@@ -538,18 +553,21 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
             assert page.locator("[data-bot-refresh-status]").inner_text().strip() == "未开启"
             assert page.locator("[data-bot-creator]").inner_text().strip() == "alice"
 
-            # 3. Open Edit modal, update Avatar, Soul, Memory + daily refresh, Skills, Constraints.
+            # 3. Open Edit modal, update Avatar (via popover), Soul (Tab 1), Skills (Tab 2), Memory & Constraints (Tab 3).
             page.locator('[data-bot-edit="self-roofline-bot"]').click()
             page.locator("#bot-editor-form").wait_for()
 
+            assert page.locator("#bot-avatar-picker").is_hidden()
+            page.locator("#bot-avatar-trigger").click()
+            page.locator("#bot-avatar-picker").wait_for(state="visible")
+            assert page.locator("#bot-avatar-picker .avatar-tile[data-avatar-pick^='avatar-']").count() == 20
+            assert page.locator("#bot-avatar-picker .bot-avatar-auto-btn").count() == 1
             page.locator('#bot-avatar-picker [data-avatar-pick="avatar-15"]').click()
+            assert page.locator("#bot-avatar-picker").is_hidden()
             page.locator('#bot-editor-form textarea[name="soul"]').fill("二版灵魂：联合分析 MXU 与 HBM 利用率。")
-            page.locator('#bot-editor-form input[name="memory_ref"]').fill("memory://pallas/v2-ledger")
-            page.locator("#bot-refresh-enabled").check()
-            page.locator('#bot-editor-form [data-time-preset="21:30"]').click()
-            page.locator("#bot-refresh-timezone").fill("Asia/Shanghai")
 
-            # Edit existing skill, add a new skill, add & remove a temporary skill.
+            # Switch to Tab 2 (运行与能力): edit existing skill, add a new skill, add & remove a temporary skill.
+            page.locator('#bot-editor-form [data-bot-tab="runtime"]').click()
             page.locator('[data-skill-row]').first.locator('[data-skill-field="text"]').fill("更新后的 Roofline 技能正文")
             page.locator('[data-action="add-bot-skill"]').click()
             page.locator('[data-skill-row]').nth(1).locator('[data-skill-field="filename"]').fill("xplane.md")
@@ -558,6 +576,14 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
             page.locator('[data-skill-row]').nth(2).locator('[data-remove-skill]').click()
             assert page.locator('[data-skill-row]').count() == 2
 
+            # Switch to Tab 3 (认知与高级): update Memory + daily refresh + Constraints JSON.
+            page.locator('#bot-editor-form [data-bot-tab="cognitive"]').click()
+            page.locator('#bot-editor-form input[name="memory_ref"]').fill("memory://pallas/v2-ledger")
+            page.locator("#bot-refresh-enabled").check()
+            page.locator('#bot-editor-form [data-time-preset="21:30"]').click()
+            page.locator("#bot-refresh-timezone").fill("Asia/Shanghai")
+            page.locator("#bot-advanced-details > summary").click()
+            page.locator('#bot-editor-form [data-constraints-mode="json"]').click()
             page.locator('#bot-editor-form textarea[name="constraints_json"]').fill('{"maxHeads": 32, "strict": true}')
             page.locator('[data-action="submit-edit-bot"]').click()
             page.locator("#bot-editor-form").wait_for(state="hidden")
@@ -623,6 +649,7 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
             page.locator("#create-bot-form").wait_for()
             assert "副本" in page.locator('#create-bot-form input[name="name"]').input_value()
             assert page.locator("#bot-avatar-input").input_value() == "avatar-15"
+            page.locator('#create-bot-form [data-bot-tab="cognitive"]').click()
             assert page.locator('#create-bot-form input[name="memory_ref"]').input_value() == "memory://pallas/v2-ledger"
             page.locator('#dialog [data-action="close"]').first.click()
 

@@ -52,7 +52,7 @@ function effortOptions(source, model) {
 }
 
 function routePicker(key, title) {
-  return `<fieldset class="route-picker"><legend>${title}</legend><label>Agent / 来源<select name="${key}"><option value="">内置策略 · 不调用模型</option>${ui.providers.map((p, i) => (p.models.length ? choiceOption(String(i), p.label) : "")).join("")}</select></label><label class="route-model">模型<select disabled name="${key}-model"><option>未选择来源</option></select></label><label>思考强度<select disabled name="${key}-effort"><option value="">当前模型未声明思考强度</option></select></label></fieldset>`;
+  return `<fieldset class="route-picker"><legend>${title}</legend><label>Agent / 来源<select name="${key}"><option value="">内置策略 · 不调用模型</option>${ui.providers.map((p, i) => (p.models.length ? choiceOption(String(i), p.label) : "")).join("")}</select></label><label class="route-model">模型<select disabled name="${key}-model"><option>未选择来源</option></select></label><label>思考强度<select disabled name="${key}-effort"><option value="">当前模型未声明思考强度</option></select></label><small class="hint" style="grid-column:1/-1;margin-top:2px">仅使用本机来源与个人 API Key，按服务商实际用量计费；本机绑定不会写入共享 Bot 版本。</small></fieldset>`;
 }
 
 function routeFields(el, route) {
@@ -524,13 +524,437 @@ async function loadMonitorData() {
     typeof loadBotsData === "function" ? loadBotsData().catch(() => {}) : Promise.resolve(),
   ]);
   ui.compareData = cmp;
+  ui.monitorLoaded = true;
   const runs = ui.compareData?.runs || [];
   if (!ui.monitorRunId && runs.length) {
     ui.monitorRunId = runs[0].work_id;
   }
   if (ui.monitorRunId) {
-    await fetchRunArtifacts(ui.monitorRunId, true).catch(() => {});
+    const live = typeof ensureRunLiveState === "function" ? ensureRunLiveState(ui.monitorRunId) : null;
+    if (live) live.artifactsError = null;
+    await fetchRunArtifacts(ui.monitorRunId, true).catch((err) => {
+      if (live) live.artifactsError = err;
+    });
+    const teamId = resolveArtifactsTeamId(live?.artifacts);
+    if (teamId) {
+      await loadArtifactRetentionPreview(teamId).catch(() => {});
+    }
   }
+}
+
+function formatArtifactBytes(bytes) {
+  if (!Number.isFinite(Number(bytes))) return null;
+  const n = Number(bytes);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatRetentionDuration(seconds) {
+  if (!Number.isFinite(Number(seconds)) || Number(seconds) < 0) return null;
+  const s = Number(seconds);
+  if (s >= 86400) return `${Math.round(s / 86400)} 天`;
+  if (s >= 3600) return `${Math.round(s / 3600)} 小时`;
+  return `${Math.round(s)} 秒`;
+}
+
+const ACTIVE_MIME_TYPES = new Set([
+  "text/html",
+  "application/xhtml+xml",
+  "image/svg+xml",
+  "text/xml",
+  "application/xml",
+  "text/javascript",
+  "application/javascript",
+  "application/ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "application/x-shockwave-flash",
+]);
+
+function isActiveArtifactContentType(contentType, filename = "") {
+  const mime = String(contentType || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (mime) {
+    if (ACTIVE_MIME_TYPES.has(mime)) return true;
+    if (mime.endsWith("+xml") || mime.endsWith("+html")) return true;
+    if (mime.includes("html") || mime.includes("svg") || mime.includes("javascript")) return true;
+  }
+  const name = String(filename || "").trim().toLowerCase();
+  if (/\.(?:html?|xhtml|svgz?|xml|m?js|cjs)$/.test(name)) return true;
+  return false;
+}
+window.isActiveArtifactContentType = isActiveArtifactContentType;
+
+function decodeArtifactBase64(b64) {
+  if (typeof b64 !== "string") {
+    throw Object.assign(new Error("服务端未返回有效的 contentBase64 载荷。"), {
+      source: "local_service",
+    });
+  }
+  const cleaned = b64.replace(/\s+/g, "");
+  if (cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) {
+    throw Object.assign(new Error("产物 Base64 内容格式无效，已中止下载。"), {
+      source: "local_service",
+    });
+  }
+  let binary;
+  try {
+    binary = atob(cleaned);
+  } catch (_) {
+    throw Object.assign(new Error("产物 Base64 解码失败，已中止下载。"), {
+      source: "local_service",
+    });
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function sanitizeDownloadFilename(rawName, fallbackId) {
+  const base = String(rawName || "").replace(/^.*[\\/]/, "").replace(/[\x00-\x1f<>:"|?*]/g, "_").trim();
+  return base || `${String(fallbackId || "artifact").replace(/[^a-zA-Z0-9._-]/g, "_")}.bin`;
+}
+
+/**
+ * Authenticated artifact content download helper (exported on window for Orchestration reuse).
+ * Signature: window.downloadRunArtifact(runId, artifactId, meta?)
+ *   -> Promise<{ ok: boolean, filename?: string, size?: number, sha256?: string|null, contentType?: string, error?: Error }>
+ * Strictly non-optimistic: awaits 200 OK from GET /api/v2/runs/{runId}/artifacts/{artifactId}/content,
+ * validates & decodes contentBase64 into Uint8Array/Blob, forces application/octet-stream for active
+ * content (HTML/SVG/XML/JS), and NEVER shows "已下载" or triggers download on any error.
+ */
+async function downloadRunArtifact(runId, artifactId, meta = {}) {
+  if (!runId || !artifactId) {
+    const err = Object.assign(new Error("缺少任务 Run ID 或产物 ID，无法下载。"), { source: "task" });
+    window.fowFeedback?.toastError?.(err, { title: "产物下载失败" });
+    return { ok: false, error: err };
+  }
+  const path = `/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/content`;
+  let res;
+  try {
+    res = await api(path);
+  } catch (err) {
+    window.fowFeedback?.toastError?.(err, {
+      title: "产物下载失败",
+      path,
+      teamContext: Boolean(ui.team),
+    });
+    return { ok: false, error: err };
+  }
+
+  let bytes;
+  try {
+    bytes = decodeArtifactBase64(res?.contentBase64);
+  } catch (err) {
+    window.fowFeedback?.toastError?.(err, { title: "产物下载失败", path });
+    return { ok: false, error: err };
+  }
+
+  const filename = sanitizeDownloadFilename(res?.filename || res?.name || meta?.name, artifactId);
+  const rawMime = String(res?.contentType || meta?.contentType || "application/octet-stream").trim();
+  const isActive = isActiveArtifactContentType(rawMime, filename);
+  const blobType = isActive ? "application/octet-stream" : rawMime || "application/octet-stream";
+
+  const blob = new Blob([bytes], { type: blobType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener noreferrer";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+
+  const sizeLabel = formatArtifactBytes(bytes.byteLength);
+  window.fowFeedback?.toast?.({
+    variant: "ok",
+    message: `已下载产物「${filename}」${sizeLabel ? `（${sizeLabel}）` : ""}${isActive ? " · 主动内容已按附件下载" : ""}`,
+  });
+  return {
+    ok: true,
+    filename,
+    size: bytes.byteLength,
+    sha256: res?.sha256 || meta?.sha256 || null,
+    contentType: rawMime,
+  };
+}
+window.downloadRunArtifact = downloadRunArtifact;
+
+function resolveArtifactsTeamId(items) {
+  if (ui.devMode || !ui.team) return null;
+  const fromPrincipal = ui.team?.principal?.teamId || null;
+  if (fromPrincipal) return fromPrincipal;
+  if (Array.isArray(items)) {
+    const teamItem = items.find((a) => {
+      const sc = String(a?.scope || "").trim().toLowerCase();
+      return Boolean(a?.teamId) && (sc === "team" || sc === "shared" || sc === "team-shared");
+    });
+    if (teamItem?.teamId) return teamItem.teamId;
+  }
+  return null;
+}
+
+async function loadArtifactRetentionPreview(teamId) {
+  if (!teamId) return null;
+  ui.retentionPreviewByTeam = ui.retentionPreviewByTeam || {};
+  try {
+    const data = await api(`/teams/${encodeURIComponent(teamId)}/artifacts/retention-preview`);
+    if (data && typeof data === "object") {
+      ui.retentionPreviewByTeam[teamId] = { ok: true, data };
+      return data;
+    }
+    ui.retentionPreviewByTeam[teamId] = { ok: false, hidden: true };
+    return null;
+  } catch (_) {
+    // Gracefully omit/hide when local mode, 404, disabled, or unauthorized — never fabricate counts.
+    ui.retentionPreviewByTeam[teamId] = { ok: false, hidden: true };
+    return null;
+  }
+}
+window.loadArtifactRetentionPreview = loadArtifactRetentionPreview;
+
+function renderRetentionPreviewHtml(teamId) {
+  if (!teamId) return "";
+  const entry = ui.retentionPreviewByTeam?.[teamId];
+  if (!entry || !entry.ok || !entry.data) return "";
+  const d = entry.data;
+  const candidates = Array.isArray(d.candidates) ? d.candidates : [];
+  const usedText = formatArtifactBytes(d.usedBytes);
+  const quotaText = formatArtifactBytes(d.quotaBytes);
+  const remainText = formatArtifactBytes(d.remainingBytes);
+  const reclaimText = formatArtifactBytes(d.wouldReclaimBytes);
+  const retentionText = formatRetentionDuration(d.retentionSeconds);
+
+  const summaryBits = [
+    usedText && quotaText ? `已用 ${usedText} / 配额 ${quotaText}` : usedText ? `已用 ${usedText}` : null,
+    remainText ? `剩余 ${remainText}` : null,
+    retentionText ? `保留窗口 ${retentionText}` : null,
+    `超期候选 ${candidates.length} 项`,
+    reclaimText ? `预计可回收 ${reclaimText}` : null,
+  ].filter(Boolean);
+
+  return `<section class="art-retention-card" data-retention-preview="${esc(teamId)}" aria-label="团队产物保留只读预览">
+    <div class="spread">
+      <strong>${icon("clock")} 团队产物保留预览（${esc(teamId)}）</strong>
+      <span class="meta-chip">只读预览 · 不执行删除</span>
+    </div>
+    <div class="art-index-meta">${summaryBits.map((b) => `<span>${esc(b)}</span>`).join("")}</div>
+    ${
+      candidates.length
+        ? `<details class="art-retention-details">
+            <summary>查看 ${candidates.length} 项超期候选明细（只读）</summary>
+            <div class="art-retention-list">
+              ${candidates
+                .slice(0, 20)
+                .map(
+                  (c) => `<div class="art-retention-row">
+                    <code>${esc(c.artifactId || "—")}</code>
+                    <span>Run: ${esc(c.runId || "—")}</span>
+                    <span>${esc(formatArtifactBytes(c.size) || "—")}</span>
+                    <span class="meta-chip">${c.reclaimable ? "可回收" : "仍被引用"}</span>
+                  </div>`,
+                )
+                .join("")}
+            </div>
+          </details>`
+        : ""
+    }
+  </section>`;
+}
+
+function renderMonitorArtifactsIndex(w, selectedRun = null) {
+  if (!w || w.teamRecord) return "";
+  const live = typeof ensureRunLiveState === "function" ? ensureRunLiveState(w.work_id) : null;
+  const items = live?.artifacts || null;
+  const err = live?.artifactsError || null;
+  const selectedId = live?.selectedArtifactId || null;
+  const activeDetail = live?.artifactDetail || null;
+  const firstArt = Array.isArray(items) && items.length ? items[0] : null;
+
+  // Build real hierarchy strictly from available fields (never fabricate missing levels)
+  const hierLevels = [];
+  const teamLabel =
+    firstArt?.teamId ||
+    ui.team?.principal?.teamId ||
+    ui.team?.principal?.team ||
+    (ui.devMode ? "开发工作区" : "本地工作区");
+  if (teamLabel) hierLevels.push(["团队", teamLabel]);
+  const projectLabel =
+    firstArt?.projectId ||
+    w.projectId ||
+    w.contract?.workload?.projectId ||
+    w.contract?.workload?.repo ||
+    selectedRun?.kernel ||
+    null;
+  if (projectLabel) hierLevels.push(["项目", projectLabel]);
+  const taskLabel = w.title || firstArt?.taskId || null;
+  if (taskLabel) hierLevels.push(["任务", taskLabel]);
+  const runLabel = firstArt?.runId || selectedRun?.work_id || w.work_id || null;
+  if (runLabel) hierLevels.push(["Run", runLabel]);
+  if (firstArt?.caseId) hierLevels.push(["case", firstArt.caseId]);
+  if (firstArt?.attemptId) hierLevels.push(["尝试", firstArt.attemptId]);
+
+  const SYNTHETIC_IDS = new Set(["summary-json", "contract-json", "run-log"]);
+
+  let listContent = "";
+  if (err) {
+    listContent =
+      window.fowFeedback?.formatErrorHtml(err, {
+        retryAction: "refresh-artifacts",
+        retryAttrs: `data-work-id="${esc(w.work_id)}"`,
+      }) || `<p class="warning">${esc(err.message || "无法读取产物索引")}</p>`;
+  } else if (!items) {
+    listContent = live?.loadingArtifacts
+      ? (window.fowFeedback?.skeletonHtml("artifacts", 3) || '<div class="event-empty">正在索引本任务产物…</div>')
+      : '<div class="event-empty">点击「刷新索引」加载本任务已授权的产物索引。</div>';
+  } else if (!items.length) {
+    listContent = `<div class="await" data-artifacts-empty><h3>当前任务尚无产物索引</h3><p>完成基线、候选测量或复测后，已授权的产物元数据会按层级在此展示。</p></div>`;
+  } else {
+    const rowsHtml = items
+      .map((a) => {
+        const aid = a.artifactId || a.artifact_id || "";
+        const name = a.name || aid;
+        const sizeText = formatArtifactBytes(a.size ?? a.size_bytes);
+        const scopeRaw = String(a.scope || "").trim().toLowerCase();
+        const isTeamScope = scopeRaw === "team" || scopeRaw === "shared" || scopeRaw === "team-shared";
+        const isLocalOnly =
+          scopeRaw === "local-only" ||
+          scopeRaw === "local" ||
+          scopeRaw === "private" ||
+          a.downloadable === false ||
+          !isTeamScope;
+        const scopeLabel = isTeamScope ? "团队共享" : a.downloadable === false || scopeRaw === "local-only" ? "本地私有 · 不出机" : "本地私有";
+        const isSynthetic = Boolean(a.synthetic === true || SYNTHETIC_IDS.has(aid));
+        const digestText = a.sha256 || a.digest || null;
+        const versionText = a.version != null ? `v${a.version}` : a.bot_version != null ? `Bot v${a.bot_version}` : null;
+        const availabilityText =
+          a.availability != null
+            ? String(a.availability)
+            : a.downloadable === false
+              ? "仅本地"
+              : a.previewable === true
+                ? "可在线预览"
+                : null;
+        const retentionText = a.retention || (a.pinned === true ? "已固定保留" : null);
+        const rangeText =
+          a.range == null
+            ? null
+            : typeof a.range === "object"
+              ? `${a.range.start ?? ""}..${a.range.end ?? ""}`
+              : String(a.range);
+        const refText = a.ref != null && String(a.ref).trim() ? String(a.ref).trim() : null;
+        const activeContent = isActiveArtifactContentType(a.contentType || a.type, name);
+        // CRITICAL:
+        // 1) ref is NOT an accepted download/preview URL.
+        // 2) Active content (HTML/SVG/XML/JS) MUST NEVER be previewed or executed inline (download attachment only).
+        const canPreview = Boolean(aid) && a.previewable === true && !activeContent;
+        const canDownload =
+          Boolean(aid) &&
+          scopeRaw !== "local-only" &&
+          (a.downloadable === true || (a.downloadable === undefined && a.previewable === true && !refText));
+        const isSel = selectedId === aid;
+
+        const metaBits = [
+          a.projectId ? `projectId：${a.projectId}` : null,
+          a.teamId ? `teamId：${a.teamId}` : null,
+          a.contentType || a.type ? `类型：${a.contentType || String(a.type).toUpperCase()}` : null,
+          sizeText ? `大小：${sizeText}` : null,
+          versionText ? `版本：${versionText}` : null,
+          digestText ? `SHA256：${String(digestText).slice(0, 12)}` : null,
+          a.caseId ? `case：${a.caseId}` : null,
+          a.attemptId ? `尝试：${a.attemptId}` : null,
+          rangeText ? `范围：${rangeText}` : null,
+          refText ? `引用：${refText}` : null,
+          availabilityText ? `状态：${availabilityText}` : null,
+          retentionText ? `保留：${retentionText}` : null,
+        ].filter(Boolean);
+        const pendingParentHtml =
+          typeof window.renderPendingParentBadge === "function" ? window.renderPendingParentBadge(a) : "";
+
+        return `<article class="art-index-row ${isSel ? "is-selected" : ""}" data-artifact-index-row="${esc(aid)}">
+          <div class="art-index-main">
+            <div class="art-index-head">
+              <strong>${esc(name)}</strong>
+              <span class="art-scope-badge ${isTeamScope ? "is-team" : ""}">${esc(scopeLabel)}</span>
+              ${pendingParentHtml}
+              ${isSynthetic ? '<span class="art-synth-badge">摘要预览</span>' : ""}
+              ${activeContent ? '<span class="art-active-badge" data-active-content-warning>主动内容不内联执行，仅支持下载</span>' : ""}
+            </div>
+            ${a.summary ? `<small>${esc(a.summary)}</small>` : ""}
+            <div class="art-index-meta">${metaBits.map((m) => `<span>${esc(m)}</span>`).join("")}</div>
+          </div>
+          <div class="actions">
+            ${
+              canPreview
+                ? `<button type="button" class="plain" data-artifact-pick="${esc(aid)}" data-work-id="${esc(w.work_id)}">${icon("eye")}${isSel ? "预览中" : "查看预览"}</button>`
+                : ""
+            }
+            ${
+              canDownload
+                ? `<button type="button" class="plain" data-artifact-download="${esc(aid)}" data-work-id="${esc(w.work_id)}" data-artifact-name="${esc(name)}" data-artifact-type="${esc(a.contentType || "")}">${icon("download")}下载</button>`
+                : ""
+            }
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    const activeDetailMeta = activeDetail?.artifact || null;
+    const activeDetailIsUnsafe = activeDetail
+      ? isActiveArtifactContentType(
+          activeDetail.contentType || activeDetailMeta?.contentType || activeDetailMeta?.type,
+          activeDetailMeta?.name || selectedId,
+        )
+      : false;
+    const previewHtml =
+      activeDetail && (activeDetailMeta?.artifact_id || activeDetailMeta?.artifactId) === selectedId
+        ? `<div class="artifact-preview" style="margin-top:10px">
+            <div class="artifact-preview-head">
+              <div>
+                <strong>${icon("eye")} ${esc(activeDetailMeta?.name || selectedId)}</strong>
+                ${activeDetailMeta?.summary ? `<small>${esc(activeDetailMeta.summary)}</small>` : ""}
+              </div>
+              <button type="button" data-artifact-download="${esc(selectedId)}" data-work-id="${esc(w.work_id)}" data-artifact-name="${esc(activeDetailMeta?.name || "")}" data-artifact-type="${esc(activeDetail.contentType || activeDetailMeta?.contentType || "")}">${icon("download")}下载</button>
+            </div>
+            ${
+              activeDetailIsUnsafe
+                ? '<div class="await" data-active-content-blocked><p>主动内容不内联执行，仅支持下载。</p></div>'
+                : `<pre class="artifact-code"><code>${esc(activeDetail.content || "")}</code></pre>`
+            }
+          </div>`
+        : "";
+
+    listContent = `<div class="art-index-list" role="list">${rowsHtml}</div>${previewHtml}`;
+  }
+
+  const teamIdForRetention = resolveArtifactsTeamId(items);
+  const retentionHtml = renderRetentionPreviewHtml(teamIdForRetention);
+
+  return `<section class="art-index-card" id="monitor-artifacts-index" aria-label="产物索引视图">
+    <div class="spread">
+      <div>
+        <h2>${icon("artifact")} 5 · 产物索引视图 · ${esc(w.title)} <span class="ver-pill">${items ? `${items.length} 项` : "待加载"}</span></h2>
+        <small>列表仅展示已授权索引元数据（不内联正文）；缺失层级或后端未返回字段绝不伪造占位。</small>
+      </div>
+      <button type="button" class="plain" data-action="refresh-artifacts" data-work-id="${esc(w.work_id)}">${icon("refresh")}刷新索引</button>
+    </div>
+    <nav class="art-hierarchy" aria-label="产物归属层级">
+      ${hierLevels
+        .map(
+          ([lvl, val], idx) =>
+            `${idx > 0 ? '<span class="art-hier-sep" aria-hidden="true">→</span>' : ""}<span class="art-hier-node"><small>${esc(lvl)}</small><b>${esc(val)}</b></span>`,
+        )
+        .join("")}
+    </nav>
+    ${retentionHtml}
+    ${listContent}
+  </section>`;
 }
 
 const skyPanelActive = () => ui.view === "monitor" && ui.monitorPanel === "skypilot";
@@ -812,8 +1236,7 @@ function monitorCenterView() {
     ${
       selectedWork
         ? `<div class="monitor-artifacts-wrap">
-            <h2 class="module">${icon("artifact")} 5 · 选中任务产物浏览器 · ${esc(selectedWork.title)}</h2>
-            ${renderArtifactsBrowser(selectedWork)}
+            ${renderMonitorArtifactsIndex(selectedWork, selectedRun)}
           </div>`
         : ""
     }

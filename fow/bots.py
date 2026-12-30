@@ -19,6 +19,7 @@ __all__ = [
     "legacy_asset_to_skill",
     "legacy_node_to_bot",
     "pallaskernels_bot",
+    "shared_bot_payload",
 ]
 
 
@@ -81,6 +82,34 @@ class BotCatalog:
 
     def to_dict(self) -> list[dict[str, Any]]:
         return [definition.to_dict() for definition in self.list()]
+
+    def shared_payload(self) -> list[dict[str, Any]]:
+        """Return portable definitions without local runtime bindings."""
+        return [shared_bot_payload(definition) for definition in self.list()]
+
+
+def shared_bot_payload(definition: BotDefinition | Mapping[str, Any]) -> dict[str, Any]:
+    """Project a Bot definition for sharing without leaking local bindings.
+
+    The local agent source, model and reasoning level are account settings, not
+    Bot logic.  They are deliberately omitted rather than copied into a shared
+    definition and later guessed back by an executor.
+    """
+    if isinstance(definition, BotDefinition):
+        payload = definition.to_dict()
+    elif isinstance(definition, Mapping):
+        payload = BotDefinition.from_dict(definition).to_dict()
+    else:
+        raise TypeError("definition must be a BotDefinition or mapping")
+    payload["runtime"] = {
+        "agentSource": None,
+        "model": None,
+        "reasoningEffort": None,
+    }
+    payload.pop("agentSource", None)
+    payload.pop("model", None)
+    payload.pop("reasoningEffort", None)
+    return payload
 
 
 def pallaskernels_bot(version: int = 1) -> BotDefinition:
@@ -177,4 +206,4 @@ def adapt_graph(graph: Mapping[str, Any]) -> dict[str, Any]:
 
 def http_payload(catalog: BotCatalog | None = None) -> dict[str, Any]:
     """Payload added to the existing /templates response for HTTP consumers."""
-    return {"bots": (catalog or builtin_catalog()).to_dict()}
+    return {"bots": (catalog or builtin_catalog()).shared_payload()}

@@ -1,5 +1,22 @@
 ﻿/* Task Table, Operations Telemetry, TPU Monitor & Template Studio */
 
+/* Local CPU validation: retain technical identifiers, even on narrow screens. */
+.proton-panel { overflow-wrap: anywhere; }
+.proton-panel .table-scroll { max-height: 52vh; overflow: auto; }
+.proton-panel table { min-width: 600px; font-size: 13px; }
+.proton-panel th { position: sticky; top: 0; z-index: 1; }
+.proton-panel td { border-bottom: 1px solid var(--line); }
+.proton-panel :is(th, td):first-child { text-align: left; width: 56%; }
+.proton-panel :is(th, td):not(:first-child) { white-space: nowrap; }
+.proton-panel code, .proton-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.proton-panel [data-outcome="passed"] td:nth-child(2) { color: var(--ok-fg); }
+.proton-panel [data-outcome="failed"] td:nth-child(2) { color: var(--err-fg); }
+.proton-panel [data-outcome="blocked"] td:nth-child(2) { color: var(--warn-fg); }
+.proton-panel [data-outcome="skipped"] td:nth-child(2) { color: var(--muted); }
+.proton-panel .actions { flex-wrap: wrap; justify-content: flex-start; }
+.proton-panel .actions :is(input, select) { width: auto; max-width: 100%; }
+.proton-panel tbody tr:hover { background: var(--surface-hover); }
+
 /* Home Task Table */
 .task-table {
   margin: 0;

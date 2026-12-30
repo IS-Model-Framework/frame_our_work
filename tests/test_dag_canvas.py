@@ -66,9 +66,13 @@ def test_custom_bot_template_roundtrip(canvas_browser):
         page.locator('[data-action="new-bot"]').click()
         form = page.locator("#create-bot-form")
         form.locator('[name="name"]').fill(f"审阅 {version}")
-        form.locator('[name="bot_id"]').fill("local-audit")
         form.locator('[name="domain"]').select_option("通用")
+        form.locator('[data-bot-tab="runtime"]').click()
         form.locator('[name="gate_mode"]').select_option(mode)
+        # Bot ID is intentionally hidden in the Wave 1 Advanced panel.
+        form.locator('[data-bot-tab="cognitive"]').click()
+        form.locator("#bot-advanced-details summary").click()
+        form.locator('[name="bot_id"]').fill("local-audit")
         page.locator('[data-action="submit-new-bot"]').click()
         form.wait_for(state="hidden")
 

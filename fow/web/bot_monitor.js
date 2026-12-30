@@ -363,6 +363,11 @@
     const canEdit = bmCanEdit(bot);
     const refresh = bmRefreshInfo(bot);
     const canRefreshMemory = bmCanRefreshMemory(bot);
+    const localBinding =
+      typeof window.fowResolveLocalProvider === "function"
+        ? window.fowResolveLocalProvider(bot.runtime, bot.execution_mode)
+        : null;
+    const callableCount = Array.isArray(bot.callable_bots) ? bot.callable_bots.length : 0;
     const permBadge = canEdit
       ? `<span class="bot-perm-chip is-editable">${icon("edit")}可编辑</span>`
       : `<span class="bot-perm-chip is-readonly">只读</span>`;
@@ -372,6 +377,7 @@
         <div class="bm-card-badges">
           <span class="bm-index-badge">${esc(numLabel)}</span>
           ${permBadge}
+          ${callableCount ? `<span class="meta-chip">可唤起 ${callableCount}</span>` : ""}
         </div>
         <span class="bm-status-pill is-${esc(st)}"><i class="bm-status-dot is-${esc(st)}"></i>${esc(statusText)}</span>
       </div>
@@ -390,7 +396,7 @@
       </div>
 
       <dl class="bm-meta-dl">
-        <div><dt>执行引擎</dt><dd><code>${esc(bmFormatEngine(bot))}</code></dd></div>
+        <div><dt>执行引擎</dt><dd><code>${esc(bmFormatEngine(bot))}</code>${localBinding ? `<small style="display:block;margin-top:2px" data-bm-local-provider>${esc(localBinding.source)}${bot.execution_mode !== "code_only" ? " · 按本机 Key 计费" : ""}</small>` : ""}</dd></div>
         <div><dt>会话状态</dt><dd>${esc(bmFormatSession(bot))}</dd></div>
         <div><dt>记忆刷新</dt><dd class="bm-refresh-cell"><span class="bot-refresh-val ${refresh.enabled ? "is-set" : ""} is-${esc(refresh.state)}" data-bm-refresh-status="${esc(bot.bot_id)}" data-refresh-state="${esc(refresh.state)}">${esc(refresh.text)}</span>${canRefreshMemory ? `<button type="button" class="plain bm-refresh-trigger-btn" data-action="refresh-bot-memory-${esc(bot.bot_id)}" data-bot-refresh-memory="${esc(bot.bot_id)}">${icon("refresh")}立即刷新记忆</button>` : ""}</dd></div>
         <div><dt>当前 / 最近请求</dt><dd class="bm-req-cell">${reqContent}</dd></div>
@@ -475,7 +481,7 @@
     if (d.action === "refresh-bot-monitor") {
       await loadBotsData();
       render();
-      $("#notice").textContent = "已刷新 Bot 监控状态。";
+      window.fowFeedback?.toast({ variant: "ok", message: "已刷新 Bot 监控状态。" });
       return true;
     }
     if (d.bmZoom != null) {

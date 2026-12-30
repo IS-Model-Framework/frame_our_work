@@ -10,12 +10,13 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from .client_config import DEFAULT_SERVER_URL, FowClientConfig, load_client_config
 from .domain import digest_json, utc_now
 from .sharing import asset_record, work_record
 from .store import FowStore, StoreError
+from .team_data import project_artifact, redact
 
 __all__ = ["DEFAULT_SERVER_URL", "FowClientConfig", "RemoteServerError", "RemoteSyncClient"]
 
@@ -95,6 +96,7 @@ class TeamSession:
         self.threads = {}
         self.expires = time.monotonic() + 8 * 3600
         self.rejected = {}
+        self.disconnected = False
         for mode in ("pull", "push"):
             if mode == "push" and self.me["role"] == "reader":
                 continue
@@ -115,6 +117,56 @@ class TeamSession:
 
     def put_artifact(self, run_id, artifact):
         return self.call(f"runs/{run_id}/artifacts", artifact)
+
+    def put_artifact_content(self, run_id, artifact_id, content_base64):
+        return self.client.request(
+            f"/api/v2/runs/{run_id}/artifacts/{artifact_id}/content",
+            {"contentBase64": content_base64}, self.token,
+        )
+
+    def artifact_content(self, run_id, artifact_id):
+        return self.client.request(
+            f"/api/v2/runs/{run_id}/artifacts/{artifact_id}/content", None, self.token,
+        )
+
+    def create_cognitive_review(self, team_id, run_id, observation):
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/reviews",
+            {"runId": run_id, "observation": observation}, self.token,
+        )
+
+    def list_cognitive_reviews(self, team_id, query=""):
+        suffix = query if query.startswith("?") or not query else "?" + query
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/reviews{suffix}", None, self.token,
+        )
+
+    def get_cognitive_review(self, team_id, review_id):
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/reviews/{review_id}", None, self.token,
+        )
+
+    def approve_cognitive_review(self, team_id, review_id):
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/reviews/{review_id}/approve", {}, self.token,
+        )
+
+    def revoke_cognitive_review(self, team_id, review_id):
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/reviews/{review_id}/revoke", {}, self.token,
+        )
+
+    def cognitive_snapshots(self, team_id):
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/snapshots", None, self.token,
+        )
+
+    def latest_cognitive_snapshot(self, team_id, bot_id, bot_version, **query):
+        params = {"botId": bot_id, "botVersion": int(bot_version), **query}
+        return self.client.request(
+            f"/api/v2/teams/{team_id}/cognitive/snapshots/latest?{urlencode(params)}",
+            None, self.token,
+        )
 
     def artifact(self, artifact_id):
         return self.call(f"artifacts/{artifact_id}")
@@ -167,6 +219,7 @@ class TeamSession:
                 if isinstance(exc, RemoteServerError) and exc.status in (401, 403):
                     if exc.status == 401 or mode == "pull":
                         self.stop.set()
+                        self.disconnected = True
                         return
                 with self.lock:
                     self.errors[mode] = str(exc)
@@ -226,11 +279,23 @@ class TeamSession:
                             "approvals": work["approvals"],
                         },
                         "metrics": trial["metrics"],
-                        "artifacts": trial["artifacts"],
+                        "artifacts": [
+                            project_artifact(
+                                {
+                                    key: value
+                                    for key, value in item.items()
+                                    if key not in ("content", "path", "localPath")
+                                },
+                                team_id=self.me["team"],
+                                run_id=run_id,
+                            )
+                            for item in trial["artifacts"]
+                            if item.get("shared") or item.get("scope") == "team"
+                        ],
                     }
                 )
                 for row in db.execute("SELECT * FROM run_events WHERE trial_id=? ORDER BY seq", (run_id,)):
-                    data = json.loads(row["data_json"] or "{}")
+                    data = redact(json.loads(row["data_json"] or "{}"))
                     run_events.append({
                         "runId": run_id,
                         "eventId": row["event_id"],
@@ -310,10 +375,18 @@ class TeamSession:
                 "cursor": self.cursor,
                 "error": "；".join(filter(None, self.errors.values())),
                 "principal": self.me,
+                "disconnected": self.disconnected,
             }
             if include:
                 state["records"] = list(self.records.values())
             return state
+
+    def disconnect(self, reason="hub session unavailable"):
+        """Stop Hub workers while retaining the local ledger and active Run state."""
+        self.disconnected = True
+        self.errors["pull"] = reason
+        self.stop.set()
+        self.wake.set()
 
     def share(self, data):
         with self.store.read():
@@ -327,8 +400,7 @@ class TeamSession:
         return self.call("sync/push", {"records": [asset]})
 
     def close(self):
-        self.stop.set()
-        self.wake.set()
+        self.disconnect("closed")
         try:
             self.call("auth/logout", {}, timeout=2)
         except RemoteServerError:
@@ -476,7 +548,7 @@ class DesktopTeam:
                 if self.session and (
                     self.session.stop.is_set() or time.monotonic() >= self.session.expires
                 ):
-                    self.close()
+                    self.session.disconnect("hub session expired or unavailable")
                 s = self.session
                 if method == "GET" and path == "/api/v2/server/session":
                     if s:
@@ -529,6 +601,26 @@ class DesktopTeam:
                 if method == "POST" and path == "/api/v2/server/logout":
                     self.close()
                     return 200, {"ok": True}
+                # Hub-authoritative project/task CRUD. Preserve raw query strings and
+                # upstream status metadata; never fall back to the local ledger.
+                project_task_path = (
+                    path == "/api/v2/projects"
+                    or path.startswith("/api/v2/projects/")
+                    or path == "/api/v2/tasks"
+                    or path.startswith("/api/v2/tasks/")
+                    or (method == "GET" and path == "/api/v2/migrations/pending")
+                )
+                if project_task_path:
+                    try:
+                        return 200, s.client.request(
+                            raw_path, None if method == "GET" else body or {}, s.token
+                        )
+                    except RemoteServerError as exc:
+                        return exc.status, {
+                            "error": str(exc),
+                            "source": "hub",
+                            "upstreamStatus": exc.status,
+                        }
                 # Team Bot status/list/activity, creation/version writes, and manual memory refresh are Hub-authoritative.
                 if method == "GET" and (
                     path == "/api/v2/bots"
@@ -559,8 +651,50 @@ class DesktopTeam:
                             return 200, s.client.request(path, body or {}, s.token)
                         except RemoteServerError as exc:
                             return exc.status, {"error": str(exc)}
+                review_parts = path.split("/")
+                cognitive_review_post = method == "POST" and (
+                    (
+                        len(review_parts) == 7
+                        and review_parts[1:4] == ["api", "v2", "teams"]
+                        and review_parts[5:7] == ["cognitive", "reviews"]
+                    )
+                    or (
+                        len(review_parts) == 9
+                        and review_parts[1:4] == ["api", "v2", "teams"]
+                        and review_parts[5:7] == ["cognitive", "reviews"]
+                        and review_parts[8] in ("approve", "revoke")
+                    )
+                )
+                if cognitive_review_post:
+                    try:
+                        return 200, s.client.request(
+                            raw_path, body or {}, s.token
+                        )
+                    except RemoteServerError as exc:
+                        return exc.status, {
+                            "error": str(exc),
+                            "source": "hub",
+                            "upstreamStatus": exc.status,
+                        }
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
+                if (
+                    path == "/api/v2/teams"
+                    or path.startswith("/api/v2/teams/")
+                    or "/roundtable" in path
+                    or (path.startswith("/api/v2/runs/") and path.endswith("/artifacts"))
+                    or (path.startswith("/api/v2/runs/") and "/artifacts/" in path)
+                ):
+                    try:
+                        return 200, s.client.request(
+                            raw_path, None if method == "GET" else body or {}, s.token
+                        )
+                    except RemoteServerError as exc:
+                        return exc.status, {
+                            "error": str(exc),
+                            "source": "hub",
+                            "upstreamStatus": exc.status,
+                        }
                 if method == "POST" and path == "/api/v2/server/share":
                     return 200, s.share(body or {})
                 if (
@@ -573,9 +707,13 @@ class DesktopTeam:
                     path.startswith("/api/v2/runs/") or path.startswith("/api/v2/artifacts/")
                 ):
                     try:
-                        return 200, s.client.request(path, None, s.token)
+                        return 200, s.client.request(raw_path, None, s.token)
                     except RemoteServerError as exc:
-                        return exc.status, {"error": str(exc)}
+                        return exc.status, {
+                            "error": str(exc),
+                            "source": "hub",
+                            "upstreamStatus": exc.status,
+                        }
                 code, result = s.api.dispatch(method, path, body)
                 if method == "POST" and code < 300:
                     s.wake.set()

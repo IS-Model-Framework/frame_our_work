@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .. import bots, regression, search, templates, workflow
+from .. import bots, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
@@ -68,6 +68,8 @@ class FowApi:
     ):
         self.store = store
         self.runtime = runtime or FowRuntime(store)
+        if getattr(self.runtime, "trusted_execution", None) is not None:
+            raise ValueError("trusted execution must run outside the desktop API")
         self.team_id = team_id
         self.model = model
         self.actor = actor
@@ -217,6 +219,8 @@ class FowApi:
             severity = "info"
             if work["status"] == "waiting_approval":
                 reason, action, severity = "等待人工确认", "查看复测证据", "warning"
+            elif work["status"] == "no_winner" and proton.is_work(work):
+                reason, action, severity = "CPU 验证未通过", "查看逐例结果", "critical"
             elif work["status"] == "no_winner":
                 reason, action, severity = "没有候选通过验收", "查看未达标原因", "critical"
             elif state == "unknown":
@@ -293,7 +297,15 @@ class FowApi:
         if len(route) >= 3 and route[0] == "runs":
             run_id = route[1]
             sub = route[2:]
-            if method == "GET" and sub == ["events"]:
+            if run_id.startswith("work_") and proton.local_home(self.store):
+                with self.store.read():
+                    work = self.store.get_work(run_id)
+                    if work["team_id"] == self.team_id and proton.is_work(work):
+                        if method == "POST":
+                            raise StoreError("CPU 验证不允许手工改判、邀请或补录。")
+                        if method == "GET" and sub == ["metrics"]:
+                            return 200, {"runId": run_id, "metrics": (proton.output(work) or {}).get("summary", {})}
+            if method == "GET" and sub in (["events"], ["roundtable"]):
                 result = self._run_events(run_id, query)
                 if result[0] != 404:
                     return result
@@ -307,7 +319,7 @@ class FowApi:
                     return result
             if method == "GET" and len(sub) == 2 and sub[0] == "artifacts":
                 result = self._run_artifact_detail(run_id, sub[1])
-                if result[0] != 404:
+                if result[0] != 404 or (run_id.startswith("work_") and proton.local_home(self.store)):
                     return result
         if route == ["bots", "activity"] and method == "GET":
             return 200, {"bots": self.store.bot_activity(self.team_id)}
@@ -319,6 +331,11 @@ class FowApi:
                 return 400, {"error": "run id is required"}
             run_id = route[1]
             if method == "GET" and len(route) == 2:
+                if run_id.startswith("work_") and proton.local_home(self.store):
+                    with self.store.read():
+                        work = self.store.get_work(run_id)
+                        if work["team_id"] == self.team_id and proton.is_work(work):
+                            return 200, proton.run_record(work)
                 return 200, self.store.get_run(run_id, self.team_id)
             if len(route) == 3 and route[2] == "events":
                 if method == "GET":
@@ -350,6 +367,15 @@ class FowApi:
                 return 403, {"error": "artifact is local-only"}
             return 200, artifact
         if len(route) >= 3 and route[0] == "works" and route[2] == "runs":
+            if method == "GET" and proton.local_home(self.store):
+                with self.store.read():
+                    work = self.store.get_work(route[1])
+                    if work["team_id"] == self.team_id and proton.is_work(work):
+                        if len(route) == 3:
+                            return 200, {"runs": [proton.run_record(work)] if work["calls"] else []}
+                        if len(route) == 4 and route[3] == route[1] and work["calls"]:
+                            return 200, proton.run_record(work)
+                        return 404, {"error": "run not found"}
             if len(route) == 3 and method == "GET":
                 return 200, {"runs": self.store.list_runs(route[1], self.team_id)}
             if len(route) == 4:
@@ -371,6 +397,8 @@ class FowApi:
                             (self.team_id,),
                         )
                     ]
+                if proton.local_home(self.store):
+                    catalog.append({"profile": proton.PROFILE, "graph": proton.graph()})
                 return 200, {
                     "catalog": catalog,
                     **bots.http_payload(),
@@ -493,7 +521,11 @@ class FowApi:
                 "models",
             }:
                 raise ValueError("创建任务包含未知字段。")
-            if (
+            if data.get("profile") == proton.PROFILE:
+                if set(data) - {"profile", "title", "objective"}:
+                    raise StoreError("CPU 验证不接受运行参数。")
+                data["maxTrials"] = 1
+            elif (
                 data.get("profile") not in regression.PROFILES
                 and ("profile" in data or "parentWorkId" in data)
                 and "targetRatio" not in data
@@ -533,6 +565,12 @@ class FowApi:
         action = "/".join(route[2:])
         if method == "GET" and not action:
             return 200, work
+        if proton.is_work(work) and action not in {"manifest", "contract/freeze"}:
+            if method == "POST" and action == "start":
+                return 202, proton.start(self.store, self.executor, work, data)
+            if method == "GET" and action == "result":
+                return 200, proton.output(work) or {}
+            raise StoreError("仅支持固定 CPU 验证入口。")
         if (
             method == "GET"
             and action == "brief"
@@ -885,6 +923,8 @@ class FowApi:
 
     def _preview(self, work, data):
         profile = data["profile"]
+        if profile == proton.PROFILE:
+            return proton.preview(self.store, work, data)
         selected = data.get("models")
         # Preserve inheritance in drafts, freeze only explicit effective routes.
         if isinstance(selected, dict) and "defaultRoute" in selected:
@@ -2596,7 +2636,15 @@ class FowApi:
             kind = ev_item["kind"]
             p = ev_item.get("payload") if isinstance(ev_item.get("payload"), dict) else {}
             ts = ev_item.get("created_at") or work["updated_at"]
-            if kind == "model_call":
+            if kind == "run_event" and proton.is_work(work):
+                ev_type = p["type"]
+                category = "code"
+                title = f"CPU 验证 · {ev_type}"
+                summary = canonical_json(p["payload"])[:250]
+                bot_id = p["botId"] or "protonCPU"
+                exec_mode = "code_only"
+                st = "error" if p["payload"].get("status") == "failed" else "ok"
+            elif kind == "model_call":
                 ev_type = "bot_call" if p.get("review") else "agent_progress"
                 category = "agent"
                 title = f"Agent 模型调用 · {p.get('model', '模型')}"
@@ -2868,6 +2916,15 @@ class FowApi:
         now = utc_now()
         member_id = f"dyn:{bot['bot_id']}:{uuid.uuid4().hex[:6]}"
         with self.store.write():
+            existing = self.store._conn.execute(
+                "SELECT * FROM v2_roundtable_members WHERE team_id=? AND work_id=? AND bot_id=?",
+                (self.team_id, wid, bot["bot_id"]),
+            ).fetchone()
+            if existing:
+                members = self._roundtable_members(work)
+                member = next(m for m in members if m["member_id"] == existing["member_id"])
+                receipt = f"receipt_{digest_json([self.team_id, wid, bot['bot_id'], existing['version']])[:16]}"
+                return 200, {"ok": True, "duplicate": True, "receiptId": receipt, "requestId": data.get("requestId"), "runId": wid, "member": member}
             self.store._conn.execute(
                 "INSERT INTO v2_roundtable_members VALUES (?,?,?,?,?,?,?,?)",
                 (self.team_id, wid, member_id, bot["bot_id"], int(bot["version"]), "dynamic", self.actor, now),
@@ -2875,13 +2932,8 @@ class FowApi:
             ev_payload = {
                 "title": f"动态邀请 {bot['name']} 加入大圆桌",
                 "summary": f"{bot['bot_id']} v{bot['version']} · {reason}（不修改冻结模板依赖边）",
-                "botId": bot["bot_id"],
-                "botName": bot["name"],
-                "version": bot["version"],
-                "source": "dynamic",
-                "reason": reason,
-                "execution_mode": bot["execution_mode"],
-                "status": "ok",
+                "botId": bot["bot_id"], "botName": bot["name"], "version": bot["version"],
+                "source": "dynamic", "reason": reason, "execution_mode": bot["execution_mode"], "status": "ok",
             }
             self.store._conn.execute(
                 "INSERT INTO v2_run_events(team_id, work_id, event_type, bot_id, invocation_id, payload_json, created_at) VALUES (?,?,?,?,?,?,?)",
@@ -2889,7 +2941,8 @@ class FowApi:
             )
         members = self._roundtable_members(work)
         member = next((m for m in members if m["member_id"] == member_id), members[-1])
-        return 201, {"ok": True, "runId": wid, "member": member, "members": members}
+        receipt = f"receipt_{digest_json([self.team_id, wid, bot['bot_id'], bot['version'], member_id])[:16]}"
+        return 201, {"ok": True, "duplicate": False, "receiptId": receipt, "requestId": data.get("requestId"), "runId": wid, "member": member, "members": members}
 
     def _build_artifacts(self, work: dict[str, Any]) -> list[tuple[dict[str, Any], str, str]]:
         wid = work["work_id"]
@@ -3078,6 +3131,8 @@ class FowApi:
                 return 404, {"error": "not found"}
             if work["team_id"] != self.team_id:
                 return 404, {"error": "not found"}
+        if proton.is_work(work):
+            return 200, {"runId": wid, "artifacts": proton.artifacts(work)}
         built = self._build_artifacts(work)
         return 200, {"runId": wid, "artifacts": [meta for meta, _, _ in built]}
 
@@ -3089,6 +3144,8 @@ class FowApi:
                 return 404, {"error": "not found"}
             if work["team_id"] != self.team_id:
                 return 404, {"error": "not found"}
+        if proton.is_work(work):
+            return proton.artifact_detail(self.store, work, artifact_id)
         for meta, content, ctype in self._build_artifacts(work):
             if meta["artifact_id"] == artifact_id:
                 return 200, {"runId": wid, "artifact": meta, "content": content, "contentType": ctype}
@@ -3106,7 +3163,9 @@ class FowApi:
             profile = spec.get("execution_profile_id") or "unknown"
             wl = spec.get("workload") or {}
 
-            if profile == PROFILE:
+            if profile == proton.PROFILE:
+                kernel, shape, dtype, hardware = "ProtonSamples", f"{wl['total']} 例", "N/A", "CPU"
+            elif profile == PROFILE:
                 kernel = "Flex Attention (Packed16)"
                 shape = "B1 · H96 · S8192 · D128"
                 dtype = "BF16"
@@ -3143,7 +3202,14 @@ class FowApi:
             baseline_ratio: float | None = None
             opt_summary = ""
 
-            if profile == PROFILE:
+            if profile == proton.PROFILE:
+                result = proton.output(work)
+                opt_summary = "等待 CPU 验证"
+                if result:
+                    summary = result["summary"]
+                    e2e_time_ms = summary["elapsedMs"]
+                    opt_summary = f"CPU 验证：{summary['counts']['passed']}/{summary['total']} 通过"
+            elif profile == PROFILE:
                 checks = [e["payload"] for e in work.get("evidence") or [] if e["kind"] == "verification" and e["payload"].get("pair")]
                 pairs = [
                     (t.get("result") or {}).get("pair")

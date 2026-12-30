@@ -22,6 +22,13 @@ from .domain import (
     digest_json,
     utc_now,
 )
+from .team_data import (
+    cognitive_record_dto,
+    cognitive_snapshot_dto,
+    ensure_team_data_schema,
+    redact,
+    validate_safe_projection,
+)
 
 
 class StoreError(RuntimeError):
@@ -59,6 +66,8 @@ class FowStore:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._init_schema()
+        with self._conn:
+            ensure_team_data_schema(self._conn)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS step_times(work_id TEXT REFERENCES works(work_id), version INTEGER, phase TEXT, elapsed_ms REAL, PRIMARY KEY(work_id,version))"
         )
@@ -103,6 +112,29 @@ class FowStore:
                     allowed_paths_json TEXT NOT NULL,
                     execution_profile_id TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS projects (
+                    project_id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(team_id, name)
+                );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    task_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    team_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(team_id, project_id, updated_at);
                 CREATE TABLE IF NOT EXISTS works (
                     work_id TEXT PRIMARY KEY,
                     team_id TEXT NOT NULL,
@@ -263,6 +295,88 @@ class FowStore:
     @staticmethod
     def _id(prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+    def create_project(self, team_id: str, account_id: str, name: str, *, project_id=None, status="active", metadata=None):
+        project_id = project_id or self._id("project")
+        now = utc_now()
+        try:
+            with self.write():
+                self._conn.execute(
+                    "INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)",
+                    (project_id, team_id, account_id, name, status, canonical_json(metadata or {}), now, now),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError("project already exists") from exc
+        return self.get_project(project_id, team_id)
+
+    def get_project(self, project_id: str, team_id: str):
+        row = self._conn.execute(
+            "SELECT * FROM projects WHERE project_id=? AND team_id=?", (project_id, team_id)
+        ).fetchone()
+        if not row:
+            raise StoreError("project not found")
+        return {"projectId": row["project_id"], "teamId": row["team_id"], "accountId": row["account_id"],
+                "name": row["name"], "status": row["status"], "metadata": json.loads(row["metadata_json"]),
+                "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+
+    def list_projects(self, team_id: str):
+        return [self.get_project(row["project_id"], team_id) for row in self._conn.execute(
+            "SELECT project_id FROM projects WHERE team_id=? ORDER BY updated_at DESC", (team_id,)
+        )]
+
+    def update_project(self, project_id: str, team_id: str, *, name=None, status=None, metadata=None):
+        current = self.get_project(project_id, team_id)
+        with self.write():
+            self._conn.execute(
+                "UPDATE projects SET name=?,status=?,metadata_json=?,updated_at=? WHERE project_id=? AND team_id=?",
+                (name if name is not None else current["name"], status if status is not None else current["status"],
+                 canonical_json(metadata if metadata is not None else current["metadata"]), utc_now(), project_id, team_id),
+            )
+        return self.get_project(project_id, team_id)
+
+    def create_task(self, project_id: str, team_id: str, account_id: str, title: str, *, task_id=None, status="open", metadata=None):
+        self.get_project(project_id, team_id)
+        task_id = task_id or self._id("task")
+        now = utc_now()
+        try:
+            with self.write():
+                self._conn.execute(
+                    "INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?)",
+                    (task_id, project_id, team_id, account_id, title, status, canonical_json(metadata or {}), now, now),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError("task already exists") from exc
+        return self.get_task(task_id, team_id)
+
+    def get_task(self, task_id: str, team_id: str):
+        row = self._conn.execute(
+            "SELECT * FROM tasks WHERE task_id=? AND team_id=?", (task_id, team_id)
+        ).fetchone()
+        if not row:
+            raise StoreError("task not found")
+        return {"taskId": row["task_id"], "projectId": row["project_id"], "teamId": row["team_id"],
+                "accountId": row["account_id"], "title": row["title"], "status": row["status"],
+                "metadata": json.loads(row["metadata_json"]), "createdAt": row["created_at"],
+                "updatedAt": row["updated_at"]}
+
+    def list_tasks(self, team_id: str, project_id=None):
+        query = "SELECT task_id FROM tasks WHERE team_id=?"
+        args = [team_id]
+        if project_id is not None:
+            query += " AND project_id=?"
+            args.append(project_id)
+        query += " ORDER BY updated_at DESC"
+        return [self.get_task(row["task_id"], team_id) for row in self._conn.execute(query, args)]
+
+    def update_task(self, task_id: str, team_id: str, *, title=None, status=None, metadata=None):
+        current = self.get_task(task_id, team_id)
+        with self.write():
+            self._conn.execute(
+                "UPDATE tasks SET title=?,status=?,metadata_json=?,updated_at=? WHERE task_id=? AND team_id=?",
+                (title if title is not None else current["title"], status if status is not None else current["status"],
+                 canonical_json(metadata if metadata is not None else current["metadata"]), utc_now(), task_id, team_id),
+            )
+        return self.get_task(task_id, team_id)
 
     def _row_json(self, row: sqlite3.Row | None, key: str) -> Any:
         return json.loads(row[key]) if row and row[key] else None
@@ -818,6 +932,143 @@ class FowStore:
         if artifact["runId"] != run_id:
             raise StoreError("artifact not found")
         return artifact
+
+    def put_cognitive_record(
+        self,
+        record: Mapping[str, Any],
+        *,
+        actor: str,
+        team_id: str = "default",
+        account_id: str = "local-account",
+        publish: bool = False,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a private observation; team publication is a separate snapshot operation."""
+        if publish or confirm:
+            raise StoreError("cognitive records are private; publish an approved snapshot")
+        data = dict(record)
+        required = ("recordId", "taskId", "botId", "botVersion", "scope", "status", "evidenceDigest", "observation")
+        if any(not data.get(key) for key in required):
+            raise StoreError("cognitive record is incomplete")
+        if data["scope"] != "private":
+            raise StoreError("raw cognitive records must be private")
+        validate_safe_projection(data["observation"])
+        now = data.get("createdAt") or utc_now()
+        with self.write():
+            existing = self._conn.execute(
+                "SELECT * FROM fow_cognitive_records WHERE team_id=? AND account_id=? AND scope=? AND task_id=?",
+                (team_id, account_id, data["scope"], data["taskId"]),
+            ).fetchone()
+            if existing:
+                existing_data = dict(existing)
+                existing_data["observation"] = json.loads(existing_data["observation"])
+                return cognitive_record_dto(existing_data)
+            self._conn.execute(
+                """INSERT INTO fow_cognitive_records
+                (record_id,team_id,account_id,task_id,bot_id,bot_version,scope,status,
+                 evidence_digest,observation,created_at,approved_by,snapshot_id,version)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    str(data["recordId"]), team_id, account_id, str(data["taskId"]),
+                    str(data["botId"]), int(data["botVersion"]), str(data["scope"]),
+                    str(data["status"]), str(data["evidenceDigest"]),
+                    canonical_json(redact(data["observation"])), now, None, None, 1,
+                ),
+            )
+        return self.get_cognitive_record(str(data["recordId"]), team_id=team_id, account_id=account_id, include_private=True)
+
+    def get_cognitive_record(
+        self, record_id: str, *, team_id: str = "default", account_id: str = "local-account", include_private: bool = False
+    ) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM fow_cognitive_records WHERE record_id=? AND team_id=? AND account_id=?",
+            (record_id, team_id, account_id),
+        ).fetchone()
+        if not row:
+            raise StoreError("cognitive record not found")
+        data = dict(row)
+        data["observation"] = json.loads(data.pop("observation"))
+        return cognitive_record_dto(data)
+
+    def list_cognitive_records(
+        self, *, team_id: str = "default", account_id: str = "local-account", task_id: str | None = None,
+        bot_id: str | None = None, status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM fow_cognitive_records WHERE team_id=? AND account_id=?"
+        args: list[Any] = [team_id, account_id]
+        for field, value in (("task_id", task_id), ("bot_id", bot_id), ("status", status)):
+            if value is not None:
+                query += f" AND {field}=?"
+                args.append(value)
+        query += " ORDER BY created_at, record_id"
+        rows = []
+        for row in self._conn.execute(query, args):
+            data = dict(row)
+            data["observation"] = json.loads(data.pop("observation"))
+            rows.append(cognitive_record_dto(data))
+        return rows
+
+    def put_cognitive_snapshot(
+        self,
+        snapshot: Mapping[str, Any],
+        *,
+        actor: str,
+        team_id: str = "default",
+        account_id: str = "local-account",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        if not confirm:
+            raise StoreError("explicit confirmation is required")
+        record_id = str(snapshot.get("recordId") or "")
+        if not record_id:
+            raise StoreError("recordId is required")
+        record = self.get_cognitive_record(record_id, team_id=team_id, account_id=account_id, include_private=True)
+        observation = redact(snapshot.get("observation", record["observation"]))
+        validate_safe_projection(observation)
+        snapshot_id = str(snapshot.get("snapshotId") or self._id("snapshot"))
+        with self.write():
+            previous = self._conn.execute(
+                "SELECT * FROM fow_cognitive_snapshots WHERE snapshot_id=?", (snapshot_id,)
+            ).fetchone()
+            if previous:
+                return cognitive_snapshot_dto(dict(previous, observation=json.loads(previous["content"])))
+            version = int(record.get("version") or 1)
+            self._conn.execute(
+                "INSERT INTO fow_cognitive_snapshots(snapshot_id,corp,team,task_id,record_id,bot_id,bot_version,version,content,approved_by,visible,revoked,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (snapshot_id, team_id, team_id, record["taskId"], record_id, record["botId"], record["botVersion"], version,
+                 canonical_json(observation), actor, 1, 0, utc_now()),
+            )
+            self._conn.execute(
+                "UPDATE fow_cognitive_records SET approved_by=?,snapshot_id=? WHERE record_id=?",
+                (actor, snapshot_id, record_id),
+            )
+        return self.get_cognitive_snapshot(snapshot_id, team_id=team_id, account_id=account_id)
+
+    def get_latest_cognitive_snapshot(self, bot_id: str, bot_version: int, *, team_id: str = "default", account_id: str = "local-account") -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM fow_cognitive_snapshots WHERE team=? AND bot_id=? AND bot_version=? AND revoked=0 ORDER BY version DESC,created_at DESC LIMIT 1",
+            (team_id, bot_id, bot_version),
+        ).fetchone()
+        return None if not row else cognitive_snapshot_dto(dict(row, observation=json.loads(row["content"])))
+
+    def get_cognitive_snapshot(self, snapshot_id: str, *, team_id: str = "default", account_id: str = "local-account") -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT * FROM fow_cognitive_snapshots WHERE snapshot_id=? AND team=? AND revoked=0",
+            (snapshot_id, team_id),
+        ).fetchone()
+        if not row:
+            raise StoreError("cognitive snapshot not found")
+        return cognitive_snapshot_dto(dict(row, observation=json.loads(row["content"])))
+
+    def revoke_cognitive_snapshot(self, snapshot_id: str, *, actor: str, team_id: str = "default", account_id: str = "local-account") -> dict[str, Any]:
+        with self.write():
+            changed = self._conn.execute(
+                "UPDATE fow_cognitive_snapshots SET revoked=1 WHERE snapshot_id=? AND team=? AND revoked=0",
+                (snapshot_id, team_id),
+            ).rowcount
+            if not changed:
+                raise StoreError("cognitive snapshot not found")
+        return {"snapshotId": snapshot_id, "revoked": True}
 
     def compare_runs(self, run_ids: list[str], team_id: str | None = None) -> dict[str, Any]:
         runs = [self.get_run(run_id, team_id) for run_id in run_ids]

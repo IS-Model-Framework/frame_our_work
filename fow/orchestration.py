@@ -11,8 +11,10 @@ from copy import deepcopy
 from graphlib import CycleError, TopologicalSorter
 from typing import Mapping
 
+from .cognition import ReadonlySnapshot
 from .domain import ACCEPTANCE_MODES, BotDefinition, canonical_json, digest_json, utc_now
 from .store import StoreError
+from .trusted_execution import TrustedExecution
 
 SCHEMA = "fow.bot-graph.v1"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,159}")
@@ -298,15 +300,23 @@ def _publish(store, work_id, kind, call, payload, event_id, sink):
 class RunGraph:
     """One checkpoint per command. All effects except registered handlers stay in local evidence."""
 
-    def __init__(self, work, store, handlers, agent, sink):
+    def __init__(
+        self, work, store, handlers, agent, sink, cognitive=None, cognitive_scope=None,
+        trusted_execution=None,
+    ):
         self.work, self.store = work, store
         self.handlers, self.agent, self.sink = handlers, agent, sink
+        self.cognitive, self.cognitive_scope = cognitive, cognitive_scope
+        self.trusted_execution = trusted_execution
+        self.trusted_binding = None
         contract = work["contract"]
         if digest_json(contract) != work["contract_digest"] or not is_graph(work):
             raise StoreError("invalid frozen Bot contract")
         self.graph = contract["budget"]["graph"]
         self.template = TemplateGraph.from_graph(self.graph)
         self.state = deepcopy(snapshot(work))
+        if self.state and self.state.get("requiresTrustedExecution") and trusted_execution is None:
+            raise StoreError("trusted execution required to resume this Run")
         self.emitted = {event["eventId"] for event in events(work)}
         if self.state is None:
             self.state = dict(
@@ -324,6 +334,9 @@ class RunGraph:
                 None,
                 dict(contractDigest=work["contract_digest"], warnings=self.graph["warnings"]),
             )
+
+        if trusted_execution is not None:
+            self.state["requiresTrustedExecution"] = True
 
     def _event(self, kind, call, payload):
         call = call or {}
@@ -396,6 +409,8 @@ class RunGraph:
         ):
             raise StoreError("stale or conflicting gate decision")
         call = next(c for c in self.state["calls"] if c["callId"] == gate["callId"])
+        if self.trusted_execution is not None and decision == "approve" and gate["phase"] == "after_finish":
+            self._bind(call, self.template.definitions[call["botId"], call["version"]])
         gate.update(
             data, status={"approve": "approved", "reject": "rejected", "retry": "retried"}[decision]
         )
@@ -455,6 +470,21 @@ class RunGraph:
             child = self._member(node, source, call["callId"])
             self._event("bot.invited", child, dict(source=source, version=target.version))
 
+    def _bind(self, call, bot):
+        # A checkpoint can detect substitution, never authorize an execution. Revisit
+        # the Hub even on retries and after resuming a gate in a different process.
+        self.trusted_binding = None
+        if not isinstance(self.trusted_execution, TrustedExecution):
+            raise StoreError("trusted execution adapter required")
+        receipt = self.trusted_execution(
+            self.work, self.state["runId"], bot, node_id=call["instanceId"],
+            checkpoint=self.state.get("trustedExecution"),
+        )
+        self.state["trustedExecution"] = {
+            key: receipt[key] for key in ("executionId", "bindingId", "fingerprint", "revision")
+        }
+        self.trusted_binding = receipt
+
     def _execute(self, call, by_id):
         bot = self.template.definitions[call["botId"], call["version"]]
         code = bot.execution_mode == "code_only"
@@ -493,7 +523,25 @@ class RunGraph:
                     for c in self.state["calls"]
                     if c["callId"] == call["parentCallId"]
                 )
+            if self.trusted_execution is not None:
+                self._bind(call, bot)
+            if not code and self.cognitive is not None:
+                bot_version = int(bot.version)
+                if not isinstance(bot.bot_id, str) or not bot.bot_id:
+                    raise StoreError("Agent Bot 缺少权威 botId")
+                if not isinstance(bot_version, int) or bot_version < 1:
+                    raise StoreError("Agent Bot 缺少权威 botVersion")
+                if not isinstance(self.cognitive_scope, str) or not self.cognitive_scope:
+                    raise StoreError("Agent 执行缺少可信 cognitive scope")
+                if self.trusted_binding and self.cognitive_scope != "team:" + self.trusted_binding["teamId"]:
+                    raise StoreError("trusted cognitive scope mismatch")
+                injected = self.cognitive.inject(bot.bot_id, bot_version, self.cognitive_scope)
+                context["cognitiveSnapshot"] = (
+                    injected.to_dict() if isinstance(injected, ReadonlySnapshot) else injected
+                )
             result = handler(deepcopy(context), progress)
+            if self.trusted_execution is not None:
+                self._bind(call, bot)  # revoked during execution: do not accept output or evidence
             if (
                 not isinstance(result, dict)
                 or not isinstance(result.get("output"), dict)
@@ -508,6 +556,19 @@ class RunGraph:
             ):
                 raise StoreError("invalid metrics or artifact references")
             canonical_json(result)
+            if self.cognitive is not None and not code and self.cognitive_scope:
+                evidence = result.get("cognitiveEvidence")
+                if evidence is not None:
+                    if not isinstance(evidence, dict):
+                        raise StoreError("cognitive evidence must be an object")
+                    self.cognitive.complete_task(
+                        self.trusted_binding["taskId"] if self.trusted_binding else self.state["runId"],
+                        bot_id=bot.bot_id,
+                        bot_version=int(bot.version),
+                        scope=self.cognitive_scope,
+                        evidence=evidence,
+                    )
+                result.pop("cognitiveEvidence", None)
             call["result"] = deepcopy(
                 dict(output=result["output"], metrics=metrics, artifacts=artifacts)
             )

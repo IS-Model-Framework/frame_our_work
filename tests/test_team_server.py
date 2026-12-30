@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import secrets
@@ -108,11 +109,17 @@ def test_v2_run_routes_use_same_team_authentication(tmp_path):
             req = Request(f"http://127.0.0.1:{httpd.server_port}{path}", data=body, method=method, headers={"Authorization": "Bearer " + tokens["uid-a"], "Content-Type": "application/json"})
             with urlopen(req) as response:
                 return response.status, json.load(response)
-        assert request("POST", "/api/v2/runs/run-v2/artifacts", {"artifactId": "artifact-v2", "name": "report.json", "uri": "inline://artifact-v2", "content": "{}", "shared": True})[0] == 200
+        assert request("POST", "/api/v2/runs/run-v2/metadata", {"taskId": "task-v2"})[0] == 200
+        assert request("POST", "/api/v2/runs/run-v2/artifacts", {"artifactId": "artifact-v2", "name": "report.json", "uri": "inline://artifact-v2", "shared": True})[0] == 200
+        encoded = base64.b64encode(b"{}").decode()
+        assert request("POST", "/api/v2/runs/run-v2/artifacts/artifact-v2/content", {"contentBase64": encoded})[0] == 200
         assert request("POST", "/api/v2/runs/run-v2/events", {"eventId": "evt-v2", "data": {"ok": True}})[0] == 200
         status, run = request("GET", "/api/v2/runs/run-v2")
         assert status == 200 and run["events"][0]["eventId"] == "evt-v2"
         assert run["artifacts"][0]["artifactId"] == "artifact-v2"
+        assert "content" not in run["artifacts"][0]
+        status, body = request("GET", "/api/v2/runs/run-v2/artifacts/artifact-v2/content")
+        assert status == 200 and body["contentBase64"] == encoded
         assert request("POST", "/api/v2/runs/run-v2/metrics", {"e2e_time_ms": 10})[1]["metrics"]["e2e_time_ms"] == 10
     finally:
         httpd.shutdown()
@@ -453,7 +460,13 @@ def test_team_session_automatically_syncs_run_approval_metrics_events_and_artifa
         assert synced["approvals"][0]["candidate_id"] == candidate.candidate_id
         assert synced["events"][0]["eventId"] == trial["runId"] + ":created"
         assert synced["events"][-1]["eventId"] == "sync-event"
-        assert synced["artifacts"][0]["content"]
+        artifact = synced["artifacts"][0]
+        assert "content" not in artifact
+        local_artifact = a_store.get_run_artifacts(trial["runId"])[0]
+        encoded = base64.b64encode(local_artifact["content"].encode()).decode()
+        a.put_artifact_content(trial["runId"], artifact["artifactId"], encoded)
+        downloaded = b.artifact_content(trial["runId"], artifact["artifactId"])
+        assert base64.b64decode(downloaded["contentBase64"]) == local_artifact["content"].encode()
         assert b.run_events(trial["runId"], 1)["events"][-1]["eventId"] == "sync-event"
     finally:
         a.close()
