@@ -26,6 +26,14 @@ from fow.api.http import serve
 STATIC_ROOT = Path(__file__).parents[1] / "fow/web"
 
 
+def _set_theme_via_settings(page, mode: str) -> None:
+    page.locator('.sidebar-bottom [data-view="settings"]').click()
+    btn = page.locator(f'.appearance-settings [data-action="set-theme"][data-theme-mode="{mode}"]')
+    btn.wait_for()
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+
+
 def _launch_browser(playwright):
     channel = os.getenv("FOW_BROWSER_CHANNEL")
     if not channel and not Path(playwright.chromium.executable_path).exists():
@@ -211,12 +219,12 @@ def test_real_serve_bot_avatars_match_monitor_center_and_readonly_lock(live_serv
                 assert monitor_avatar_map[bid]["avatarId"] == lib_info["avatarId"]
                 assert monitor_avatar_map[bid]["src"] == lib_info["src"]
 
-            # 4. Toggle Dark & Light themes and verify zero console/page errors.
-            page.locator('[data-action="toggle-theme"]').click()
+            # 4. Toggle Dark & Light themes via Settings and verify zero console/page errors.
+            _set_theme_via_settings(page, "dark")
             assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
             page.locator('nav [data-view="bots"]').click()
             page.locator(".bot-drawer .bot-drawer-avatar img").wait_for()
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "light")
             assert page.evaluate("document.documentElement.dataset.theme !== 'dark'")
 
             assert not page_errors, page_errors
@@ -280,7 +288,7 @@ def test_real_serve_avatar_load_failure_explicit_fallback(live_server):
                 assert st["aria"] != ""
 
             # Also verify Monitor Center inherits the exact same explicit fallback in Dark mode.
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "dark")
             page.locator('nav [data-view="monitor"]').click()
             page.locator('[data-monitor-panel="bots"]').click()
             page.locator(".bm-bot-card").first.wait_for()
@@ -654,8 +662,10 @@ def test_mocked_formal_api_bot_edit_flow_versions_permissions_and_conflicts(live
             page.locator('#dialog [data-action="close"]').first.click()
 
             # Verify Dark mode renders cleanly too.
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "dark")
             assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
+            page.locator('nav [data-view="bots"]').click()
+            page.locator(".bot-drawer .bot-drawer-avatar img").wait_for()
             assert page.locator(".bot-drawer .bot-drawer-avatar img").is_visible()
 
             assert not page_errors, page_errors

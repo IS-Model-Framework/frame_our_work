@@ -38,6 +38,14 @@ SHOT_DIR = Path(
 )
 
 
+def _set_theme_via_settings(page, mode: str) -> None:
+    page.locator('.sidebar-bottom [data-view="settings"]').click()
+    btn = page.locator(f'.appearance-settings [data-action="set-theme"][data-theme-mode="{mode}"]')
+    btn.wait_for()
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+
+
 def _launch_browser(playwright):
     channel = os.getenv("FOW_BROWSER_CHANNEL")
     if not channel and not Path(playwright.chromium.executable_path).exists():
@@ -201,15 +209,18 @@ def test_wave1_bot_modal_popover_soul_binding_preflight_and_themes(live_server):
             assert 720 <= edit_w <= 780, f"Expected ~760px edit modal width, got {edit_w}"
             assert page.locator('[data-bot-tab="runtime"]').get_attribute("aria-selected") == "true"
 
-            # Switch to Dark theme while modal is open or reopen -> capture Dark Create modal shot
+            # Switch to Dark theme via Settings -> Appearance Settings, then capture Dark Create modal shot
             page.locator('#dialog [data-action="close"]').first.click()
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "dark")
             assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
+            page.locator('nav [data-view="bots"]').click()
+            page.locator(".bots-list .bot-card").first.wait_for()
             page.locator('[data-action="new-bot"]').click()
             page.locator("#create-bot-form").wait_for()
             _save_shot(page, "01b_bot_create_dark")
             page.locator('#dialog [data-action="close"]').first.click()
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "light")
+            assert page.evaluate("document.documentElement.dataset.theme !== 'dark'")
 
             # Verify reload persistence of created Bot
             page.reload()

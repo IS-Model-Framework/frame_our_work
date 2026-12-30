@@ -1729,6 +1729,49 @@ function authSettingsView() {
   return `<section class="source-panel auth-settings"><div><h2>\u56e2\u961f\u767b\u5f55</h2><p class="sub">\u9489\u9489\u767b\u5f55\u662f\u9ed8\u8ba4\u6a21\u5f0f\uff1b\u672c\u5730\u6a21\u5f0f\u4ec5\u7528\u4e8e\u79bb\u7ebf\u5b9e\u9a8c\u3002</p></div><div class="pair"><label><input type="radio" name="auth-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}>\u9489\u9489\u767b\u5f55\uff08\u9ed8\u8ba4\uff09</label><label><input type="radio" name="auth-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}>\u672c\u5730\u6a21\u5f0f</label></div><label>\u56e2\u961f\u670d\u52a1\u5668\u5730\u5740<input id="auth-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA \u8bc1\u4e66\u8def\u5f84\uff08\u53ef\u9009\uff09<input id="auth-ca-file" value="${esc(config.ca_file || "")}"></label><div class="actions"><button type="button" class="primary" data-action="save-auth-config">\u4fdd\u5b58\u5e76\u91cd\u68c0</button><button type="button" class="plain" data-action="retry-team">\u91cd\u8bd5\u8fde\u63a5</button></div></section>`;
 }
 
+function appearanceSettingsView() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  return `<section class="appearance-settings" aria-labelledby="appearance-settings-title">
+    <div class="appearance-settings-head">
+      <div>
+        <h2 id="appearance-settings-title">外观设置</h2>
+        <p class="sub">自由切换工作台浅色模式或深色模式，偏好会自动保存在本机并在重新打开后保持。</p>
+      </div>
+      <span class="meta-chip" data-theme-status>当前：${dark ? "深色模式" : "浅色模式"}</span>
+    </div>
+    <div class="appearance-theme-picker" role="group" aria-label="界面主题">
+      <button
+        type="button"
+        class="appearance-theme-option${dark ? "" : " active"}"
+        data-action="set-theme"
+        data-theme-mode="light"
+        aria-pressed="${String(!dark)}"
+      >
+        <span class="appearance-theme-icon">${icon("sun")}</span>
+        <span class="appearance-theme-copy">
+          <strong>浅色模式</strong>
+          <small>明亮柔和的日间界面</small>
+        </span>
+        <span class="appearance-theme-check" aria-hidden="true">${icon("check")}</span>
+      </button>
+      <button
+        type="button"
+        class="appearance-theme-option${dark ? " active" : ""}"
+        data-action="set-theme"
+        data-theme-mode="dark"
+        aria-pressed="${String(dark)}"
+      >
+        <span class="appearance-theme-icon">${icon("moon")}</span>
+        <span class="appearance-theme-copy">
+          <strong>深色模式</strong>
+          <small>低眩光深色夜间界面</small>
+        </span>
+        <span class="appearance-theme-check" aria-hidden="true">${icon("check")}</span>
+      </button>
+    </div>
+  </section>`;
+}
+
 function modelView() {
   const ready = ui.providers.filter((p) => p.models.length),
     inactive = ui.providers.filter((p) => !p.models.length),
@@ -1741,12 +1784,13 @@ function modelView() {
     <div class="heading">
       <div>
         <h1>设置与模型连接</h1>
-        <p class="sub">管理本机 CC Switch、命令行账号与手动添加的个人模型来源。模型与思考强度仅用于 Agent 驱动的 Bot。</p>
+        <p class="sub">管理外观主题、团队登录与本机模型来源。模型与思考强度仅用于 Agent 驱动的 Bot。</p>
       </div>
       <div class="actions">
         <button type="button" class="primary" data-action="add-provider">${icon("plus")}添加自定义来源</button>
       </div>
     </div>
+     ${appearanceSettingsView()}
      ${authSettingsView()}
      ${
       source

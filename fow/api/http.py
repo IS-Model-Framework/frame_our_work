@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .. import bots, proton, regression, search, templates, workflow
+from .. import __version__, bots, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
@@ -456,6 +456,7 @@ class FowApi:
                     return 200, {
                         "ok": True,
                         "product": "frame-our-work",
+                        "version": __version__,
                         "mode": "local",
                         "profiles": [
                             cpu.PROFILE,
@@ -3321,7 +3322,7 @@ def make_handler(
     root = Path(static_root) if static_root else None
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "FOW/0.11"
+        server_version = f"FOW/{__version__}"
 
         def log_message(self, format: str, *args: Any) -> None:
             return
