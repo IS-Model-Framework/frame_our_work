@@ -27,6 +27,14 @@ from fow.api.http import serve
 STATIC_ROOT = Path(__file__).parents[1] / "fow/web"
 
 
+def _set_theme_via_settings(page, mode: str) -> None:
+    page.locator('.sidebar-bottom [data-view="settings"]').click()
+    btn = page.locator(f'.appearance-settings [data-action="set-theme"][data-theme-mode="{mode}"]')
+    btn.wait_for()
+    btn.click()
+    assert btn.get_attribute("aria-pressed") == "true"
+
+
 def _launch_browser(playwright):
     channel = os.getenv("FOW_BROWSER_CHANNEL")
     if not channel and not Path(playwright.chromium.executable_path).exists():
@@ -181,14 +189,17 @@ def test_real_serve_memory_refresh_honest_unwired_and_no_trigger(live_server):
             assert page.locator("[data-bot-refresh-memory]").count() == 0
             assert page.locator("[data-bm-refresh-status]").first.inner_text().strip() == "未开启"
 
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "dark")
             assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
+            page.locator('nav [data-view="monitor"]').click()
+            page.locator('[data-monitor-panel="bots"]').click()
+            page.locator(".bm-bot-card").first.wait_for()
             assert page.locator("[data-bot-refresh-memory]").count() == 0
             page.locator('nav [data-view="bots"]').click()
             page.locator(".bot-drawer").wait_for()
             assert page.locator("[data-bot-refresh-memory]").count() == 0
 
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "light")
             assert page.evaluate("document.documentElement.dataset.theme !== 'dark'")
             assert not refresh_post_urls
             assert not page_errors, page_errors
@@ -384,8 +395,11 @@ def test_mocked_formal_contract_all_six_statuses_and_gating(live_server):
 
             for theme_toggle in (False, True):
                 if theme_toggle:
-                    page.locator('[data-action="toggle-theme"]').click()
+                    _set_theme_via_settings(page, "dark")
                     assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
+                    page.locator('nav [data-view="monitor"]').click()
+                    page.locator('[data-monitor-panel="bots"]').click()
+                    page.locator(".bm-bot-card").first.wait_for()
                 for bid, expected_state, expected_fragments, expect_trigger in expectations:
                     el = page.locator(f'[data-bm-refresh-status="{bid}"]')
                     text = el.inner_text().strip()
@@ -552,7 +566,7 @@ def test_mocked_formal_contract_manual_refresh_requery_and_errors(live_server):
 
             # 3. Trigger manual refresh from Monitor Center card in Dark theme.
             tracker["force_status"] = None
-            page.locator('[data-action="toggle-theme"]').click()
+            _set_theme_via_settings(page, "dark")
             assert page.evaluate("document.documentElement.dataset.theme === 'dark'")
             page.locator('nav [data-view="monitor"]').click()
             page.locator('[data-monitor-panel="bots"]').click()
