@@ -38,7 +38,7 @@ const ui = {
   opsFilter: "all",
   attentionOnly: false,
   model: null,
-  appVersion: "0.12",
+  appVersion: "0.13.4",
   parent: null,
   serverSession: null,
   authConfig: null,
@@ -1387,7 +1387,7 @@ async function startWorkspace() {
       api("/runs/compare").catch(() => null),
     ]);
     ui.model = health.model;
-    ui.appVersion = health.version || "0.12";
+    ui.appVersion = health.version || "0.13.4";
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;

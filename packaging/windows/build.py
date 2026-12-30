@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.11.0-local-20261229-a878ba05"
+VERSION = "0.13.4-local-20261230"
 DIST = ROOT / "packaging" / "dist" / "windows" / VERSION
 
 

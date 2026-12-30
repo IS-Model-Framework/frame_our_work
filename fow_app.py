@@ -161,7 +161,7 @@ def main():
             # WebView2 opens a native Save As dialog for JSON exports.
             webview.settings["ALLOW_DOWNLOADS"] = True
             webview.create_window(
-                "Frame Our Work 0.12",
+                "Frame Our Work 0.13.4",
                 url,
                 width=1380,
                 height=900,

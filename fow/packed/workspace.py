@@ -131,14 +131,18 @@ class Workspace:
 
     def describe(self):
         try:
-            revision = git(self.repo, "rev-parse", "--verify", "refs/heads/perf/flex^{commit}")
+            revision = git(self.repo, "rev-parse", "--verify", REVISION + "^{commit}")
         except StoreError:
             revision = None
+        try:
+            local_branches = branches(self.repo)
+        except StoreError:
+            local_branches = {}
         return {
             "repo": str(self.repo),
             "revision": revision,
             "supported": revision == REVISION,
-            "branches": branches(self.repo) if revision else {},
+            "branches": local_branches,
             "history": (self.docs / HISTORY / "control-results.json").is_file(),
         }
 
