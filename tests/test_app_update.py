@@ -230,7 +230,7 @@ def test_setup_start_failure_is_reported(installer_server, monkeypatch):
 
 
 def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatch):
-    installer = tmp_path / "Frame-Our-Work-0.13.3-Setup.exe"
+    installer = tmp_path / "Frame-Our-Work-0.13.4-local-20261230-Setup.exe"
     payload = b"real installer artifact"
     installer.write_bytes(payload)
     monkeypatch.setenv("FOW_UPDATE_INSTALLER_URL", "https://release.example.test/setup.exe")
@@ -238,7 +238,7 @@ def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatc
 
     manifest = build["build_manifest"](installer)
 
-    assert manifest["version"] == "0.13.3"
+    assert manifest["version"] == "0.13.4-local-20261230"
     assert manifest["installerUrl"] == "https://release.example.test/setup.exe"
     assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
     assert manifest["sizeBytes"] == len(payload)
