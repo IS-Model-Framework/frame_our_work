@@ -474,7 +474,7 @@ function shell() {
     ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
     : ui.devMode
       ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
-      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.2")}</small></div>`;
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.3")}</small></div>`;
   syncThemeControls();
 }
 
@@ -1017,15 +1017,14 @@ async function handle(el) {
     case "install-update": {
       const update = ui.update;
       if (!update?.available) return;
-      if (window.pywebview?.api?.install_update) {
-        await window.pywebview.api.install_update(update);
-        window.fowFeedback?.toast({ variant: "ok", message: "更新已开始安装，应用即将重启。" });
-      } else if (update.installerUrl) {
-        window.open(update.installerUrl, "_blank", "noopener");
-        window.fowFeedback?.toast({ variant: "ok", message: "已打开最新安装包，请完成安装。" });
-      } else {
-        throw new Error("更新包地址不可用");
-      }
+      const size = Number(update.sizeBytes || 0).toLocaleString();
+      const confirmed = window.confirm(
+        `发现 Frame Our Work v${update.version}。\n下载：${update.assetName || "Windows Setup"}\n大小：${size} bytes\nSHA-256：${update.sha256}\n\n确认下载并校验后启动安装吗？`,
+      );
+      if (!confirmed) return;
+      if (!window.pywebview?.api?.install_update) throw new Error("应用内更新仅支持 Windows Desktop");
+      await window.pywebview.api.install_update(update);
+      window.fowFeedback?.toast({ variant: "ok", message: "更新已校验并开始安装，应用即将重启。" });
       return;
     }
     case "set-theme": {
