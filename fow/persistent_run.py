@@ -127,6 +127,46 @@ class PersistentRunController:
     def _persist_gate(self, gate: ExecutionGate, team_id: str | None = None) -> dict[str, Any]:
         return self.store.save_persistent_gate(gate.run_id, gate.state.to_dict(), team_id)
 
+    def _gate_transition(
+        self,
+        run_id: str,
+        *,
+        event_id: str,
+        event_type: str,
+        actor: str,
+        event_data: Mapping[str, Any],
+        transition: Callable[[ExecutionGate], Any],
+        team_id: str | None,
+        persist_blocked_failure: bool = False,
+    ) -> dict[str, Any]:
+        failure: GateError | None = None
+        with self.store.write():
+            if self._gate_event_exists(run_id, event_id, event_type, actor, event_data, team_id):
+                return self.store.get_persistent_run(run_id, team_id)
+            gate = self._gate(run_id, team_id)
+            try:
+                transition(gate)
+            except GateError as exc:
+                if not persist_blocked_failure or gate.state.stage != GateStage.BLOCKED:
+                    raise
+                self._persist_gate(gate, team_id)
+                self.store.append_persistent_run_event(
+                    run_id,
+                    {"eventId": event_id, "eventType": event_type, "actor": actor, "data": dict(event_data)},
+                    team_id,
+                )
+                failure = exc
+            else:
+                state = self._persist_gate(gate, team_id)
+                self.store.append_persistent_run_event(
+                    run_id,
+                    {"eventId": event_id, "eventType": event_type, "actor": actor, "data": dict(event_data)},
+                    team_id,
+                )
+        if failure is not None:
+            raise failure
+        return state
+
     def observe(
         self,
         run_id: str,
@@ -146,17 +186,21 @@ class PersistentRunController:
             "environmentDigest": environment_digest,
             "authority": authority,
         }
-        if self._gate_event_exists(run_id, event_id, "gate.observe", actor, event_data, team_id):
-            return self.store.get_persistent_run(run_id, team_id)
-        gate = self._gate(run_id, team_id)
-        gate.observe(evidence, evidence_id=evidence_id, environment_digest=environment_digest, actor=actor, authority=authority)
-        state = self._persist_gate(gate, team_id)
-        self.store.append_persistent_run_event(
+        return self._gate_transition(
             run_id,
-            {"eventId": event_id, "eventType": "gate.observe", "actor": actor, "data": event_data},
-            team_id,
+            event_id=event_id,
+            event_type="gate.observe",
+            actor=actor,
+            event_data=event_data,
+            transition=lambda gate: gate.observe(
+                evidence,
+                evidence_id=evidence_id,
+                environment_digest=environment_digest,
+                actor=actor,
+                authority=authority,
+            ),
+            team_id=team_id,
         )
-        return state
 
     def suggest(
         self,
@@ -170,17 +214,15 @@ class PersistentRunController:
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:suggest:{digest_json(dict(suggestion))}"
         event_data = {"suggestion": dict(suggestion), "authority": authority}
-        if self._gate_event_exists(run_id, event_id, "gate.suggest", actor, event_data, team_id):
-            return self.store.get_persistent_run(run_id, team_id)
-        gate = self._gate(run_id, team_id)
-        gate.suggest(suggestion, actor=actor, authority=authority)
-        state = self._persist_gate(gate, team_id)
-        self.store.append_persistent_run_event(
+        return self._gate_transition(
             run_id,
-            {"eventId": event_id, "eventType": "gate.suggest", "actor": actor, "data": event_data},
-            team_id,
+            event_id=event_id,
+            event_type="gate.suggest",
+            actor=actor,
+            event_data=event_data,
+            transition=lambda gate: gate.suggest(suggestion, actor=actor, authority=authority),
+            team_id=team_id,
         )
-        return state
 
     def approve(
         self,
@@ -195,17 +237,15 @@ class PersistentRunController:
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:approve:{scope}:{rollback.digest}"
         event_data = {"scope": scope, "authority": authority, "rollback": rollback.to_dict()}
-        if self._gate_event_exists(run_id, event_id, f"gate.approve:{scope}", actor, event_data, team_id):
-            return self.store.get_persistent_run(run_id, team_id)
-        gate = self._gate(run_id, team_id)
-        gate.approve(scope, actor=actor, authority=authority, rollback=rollback)
-        state = self._persist_gate(gate, team_id)
-        self.store.append_persistent_run_event(
+        return self._gate_transition(
             run_id,
-            {"eventId": event_id, "eventType": f"gate.approve:{scope}", "actor": actor, "data": event_data},
-            team_id,
+            event_id=event_id,
+            event_type=f"gate.approve:{scope}",
+            actor=actor,
+            event_data=event_data,
+            transition=lambda gate: gate.approve(scope, actor=actor, authority=authority, rollback=rollback),
+            team_id=team_id,
         )
-        return state
 
     def dispatch_local(
         self,
@@ -221,39 +261,22 @@ class PersistentRunController:
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:dispatch-local:{environment_digest}"
         event_data = {"environmentDigest": environment_digest, "authority": authority}
-        if self._gate_event_exists(run_id, event_id, "gate.dispatch-local", actor, event_data, team_id):
-            return self.store.get_persistent_run(run_id, team_id)
-        gate = self._gate(run_id, team_id)
-        try:
-            gate.dispatch_local(
+        return self._gate_transition(
+            run_id,
+            event_id=event_id,
+            event_type="gate.dispatch-local",
+            actor=actor,
+            event_data=event_data,
+            transition=lambda gate: gate.dispatch_local(
                 environment_digest=environment_digest,
                 actor=actor,
                 authority=authority,
                 execute=execute,
                 rollback=rollback,
-            )
-        except GateError:
-            if gate.state.stage == GateStage.BLOCKED:
-                self._persist_gate(gate, team_id)
-                self.store.append_persistent_run_event(
-                    run_id,
-                    {
-                        "eventId": event_id,
-                        "eventType": "gate.dispatch-local",
-                        "actor": actor,
-                        "data": event_data,
-                    },
-                    team_id,
-                )
-                raise
-            raise
-        state = self._persist_gate(gate, team_id)
-        self.store.append_persistent_run_event(
-            run_id,
-            {"eventId": event_id, "eventType": "gate.dispatch-local", "actor": actor, "data": event_data},
-            team_id,
+            ),
+            team_id=team_id,
+            persist_blocked_failure=True,
         )
-        return state
 
     def authorize_remote(self, run_id: str, *, actor: str, authority: str, event_id: str | None = None, team_id: str | None = None) -> dict[str, Any]:
         return self._disabled_transition(run_id, "dispatch-remote", actor, authority, event_id, team_id, self.allow_remote)

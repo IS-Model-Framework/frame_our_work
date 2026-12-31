@@ -642,11 +642,22 @@ class FowStore:
         if not isinstance(data, Mapping):
             raise StoreError("event data must be an object")
         task_id = payload.get("taskId") or data.get("taskId")
+        actor = str(payload.get("actor") or "system")
+        normalized_data = canonical_json(self._public(dict(data)))
         with self.write():
             existing = self._conn.execute(
                 "SELECT * FROM persistent_run_events WHERE run_id=? AND event_id=?", (run_id, event_id)
             ).fetchone()
             if existing:
+                if existing["failure_reason"]:
+                    return self._persistent_event_dict(existing)
+                if (
+                    existing["event_type"] != event_type
+                    or existing["task_id"] != task_id
+                    or existing["actor"] != actor
+                    or existing["payload_json"] != normalized_data
+                ):
+                    raise StoreError("event id is already used by a different event")
                 return self._persistent_event_dict(existing)
             if task_id and not self._conn.execute(
                 "SELECT 1 FROM persistent_run_tasks WHERE run_id=? AND task_id=?", (run_id, task_id)
@@ -654,7 +665,7 @@ class FowStore:
                 raise StoreError("task does not belong to persistent run")
             self._conn.execute(
                 "INSERT INTO persistent_run_events(event_id,run_id,task_id,event_type,actor,payload_json,created_at) VALUES(?,?,?,?,?,?,?)",
-                (event_id, run_id, task_id, event_type, str(payload.get("actor") or "system"), canonical_json(self._public(dict(data))), utc_now()),
+                (event_id, run_id, task_id, event_type, actor, normalized_data, utc_now()),
             )
         return self._persistent_event_dict(
             self._conn.execute(

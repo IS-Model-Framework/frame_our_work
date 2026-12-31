@@ -17,24 +17,21 @@ def test_worker_finished_is_idempotent_and_durable(tmp_path):
         tasks=[{"taskId": "task-a", "title": "observe"}, {"taskId": "task-b", "title": "review"}],
     )
 
-    first = controller.worker_finished(
+    controller.worker_finished(
         run["runId"],
         task_id="task-a",
         result={"ok": True},
         next_actions=[{"id": "review-local", "title": "Review locally"}],
         event_id="finished-a",
     )
-    replay = controller.worker_finished(
-        run["runId"],
-        task_id="task-a",
-        result={"ok": False},
-        next_actions=[{"id": "different"}],
-        event_id="finished-a",
-    )
-    assert first["status"] == replay["status"] == "running"
-    assert [task["status"] for task in replay["tasks"]] == ["succeeded", "queued"]
-    assert replay["nextActions"] == [{"id": "review-local", "title": "Review locally"}]
-    assert replay["processedEventIds"] == []
+    with pytest.raises(StoreError, match="event id is already used by a different event"):
+        controller.worker_finished(
+            run["runId"],
+            task_id="task-a",
+            result={"ok": False},
+            next_actions=[{"id": "different"}],
+            event_id="finished-a",
+        )
 
     store.close()
     reopened = FowStore(db)
@@ -70,15 +67,15 @@ def test_blocked_task_is_isolated_from_ready_task_and_review_checkpoint(tmp_path
         payload={"gate": "human-review"},
         event_id="review-1",
     )
-    replay = controller.review_checkpoint(
-        run["runId"],
-        task_id="blocked",
-        status="approved",
-        payload={"gate": "different"},
-        event_id="review-1",
-    )
-    assert state["checkpoints"] == replay["checkpoints"]
-    assert replay["checkpoints"][0]["payload"] == {"status": "pending", "gate": "human-review"}
+    with pytest.raises(StoreError, match="event id is already used by a different event"):
+        controller.review_checkpoint(
+            run["runId"],
+            task_id="blocked",
+            status="approved",
+            payload={"gate": "different"},
+            event_id="review-1",
+        )
+    assert state["checkpoints"][0]["payload"] == {"status": "pending", "gate": "human-review"}
     store.close()
 
 
@@ -275,6 +272,47 @@ def test_gate_event_id_conflict_is_rejected(tmp_path):
     assert store.get_persistent_run(run["runId"])["gate"]["suggestionDigest"] == digest_json(
         {"action": "run-local"}
     )
+    store.close()
+
+
+def test_persistent_event_id_conflict_is_rejected_for_worker_replays(tmp_path):
+    store = FowStore(tmp_path / "event-conflict.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="event conflict", tasks=[{"taskId": "task-1"}])
+    controller.worker_finished(
+        run["runId"], task_id="task-1", result={"ok": True}, event_id="worker-1"
+    )
+
+    with pytest.raises(StoreError, match="event id is already used by a different event"):
+        controller.worker_finished(
+            run["runId"], task_id="task-1", status="failed", reason="changed", event_id="worker-1"
+        )
+    assert len(store.get_persistent_run_events(run["runId"])) == 1
+    store.close()
+
+
+def test_gate_state_and_event_commit_together(tmp_path, monkeypatch):
+    store = FowStore(tmp_path / "gate-transaction.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="gate transaction", tasks=[])
+    append = store.append_persistent_run_event
+
+    def fail_gate_event(run_id, payload, team_id=None):
+        if payload.get("eventType") == "gate.observe":
+            raise StoreError("event write failed")
+        return append(run_id, payload, team_id)
+
+    monkeypatch.setattr(store, "append_persistent_run_event", fail_gate_event)
+    with pytest.raises(StoreError, match="event write failed"):
+        controller.observe(
+            run["runId"],
+            {"revision": "r1"},
+            evidence_id="obs-1",
+            environment_digest="env-1",
+            actor="observer-1",
+        )
+    assert store.get_persistent_run(run["runId"])["gate"] == {}
+    assert store.get_persistent_run_events(run["runId"]) == []
     store.close()
 
 
