@@ -28,7 +28,6 @@ def test_mock_auth_is_dev_test_only_and_needs_no_dingtalk_inputs(tmp_path):
     finally:
         hub.db.close()
 
-
 @pytest.mark.parametrize("environment", ["production", "staging", ""])
 def test_mock_auth_cannot_be_enabled_outside_dev_or_test(tmp_path, environment):
     with pytest.raises(ValueError, match="FOW_ENV"):
