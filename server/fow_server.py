@@ -363,7 +363,7 @@ class MockAuthProvider(AuthProvider):
         subject, until = self.sessions.get(key(token), ("", 0))
         if until <= time.time():
             self.sessions.pop(key(token), None)
-            raise Problem(401, "请登录钉钉")
+            raise Problem(401, "请重新登录")
         if subject != self.subject:
             raise Problem(401, "mock session subject is invalid")
         return self._principal(subject)

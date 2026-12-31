@@ -104,8 +104,8 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
         assert principal["member"] in hub._team_member_ids("mock-team")
         status, _ = request("/api/v1/auth/logout", "POST", {}, token)
         assert status == 200
-        status, _ = request("/api/v1/session", token=token)
-        assert status == 401
+        status, expired = request("/api/v1/session", token=token)
+        assert status == 401 and expired == {"error": "请重新登录"}
     finally:
         httpd.shutdown()
         httpd.server_close()
