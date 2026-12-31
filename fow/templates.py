@@ -171,41 +171,46 @@ def scope(c):
 
 
 def library(store, team, hot_load=None):
-    assets = [
-        dict(json.loads(row["content"]), retired=bool(row["retired"]))
-        for row in store._conn.execute(
-            "SELECT * FROM assets WHERE team_id=? ORDER BY rowid DESC", (team,)
-        )
-    ]
-    if hot_load is None:
+    with store.read():
+        assets = [
+            dict(json.loads(row["content"]), retired=bool(row["retired"]))
+            for row in store._conn.execute(
+                "SELECT * FROM assets WHERE team_id=? ORDER BY rowid DESC", (team,)
+            )
+        ]
+        if hot_load is None:
+            return assets
+        by_id = {asset["id"]: asset for asset in assets}
+        for record in hot_load.active_payloads(kind="skill"):
+            payload = record["payload"]
+            if not isinstance(payload, dict):
+                raise StoreError("active skill hot-load must be an object")
+            asset_id = record["resourceId"].removeprefix("skill:").strip()
+            if not asset_id:
+                raise StoreError("active skill hot-load is missing an id")
+            overlay = {
+                key: value
+                for key, value in payload.items()
+                if key not in _SKILL_PROTECTED_FIELDS
+            }
+            current = by_id.get(asset_id)
+            if current is not None:
+                current.update(overlay)
+                current["retired"] = False
+                continue
+            item = {
+                "id": asset_id,
+                "version": int(record["version"]) if str(record["version"]).isdigit() else 1,
+                "kind": "skill",
+                "title": str(payload.get("title") or asset_id),
+                "module": str(payload.get("module") or "hot-load"),
+                "text": str(payload.get("text") or ""),
+                "retired": False,
+                **overlay,
+            }
+            assets.insert(0, item)
+            by_id[asset_id] = item
         return assets
-    by_id = {asset["id"]: asset for asset in assets}
-    for record in hot_load.active_payloads(kind="skill"):
-        payload = record["payload"]
-        if not isinstance(payload, dict):
-            raise StoreError("active skill hot-load must be an object")
-        asset_id = record["resourceId"].removeprefix("skill:").strip()
-        if not asset_id:
-            raise StoreError("active skill hot-load is missing an id")
-        overlay = {key: value for key, value in payload.items() if key not in _SKILL_PROTECTED_FIELDS}
-        current = by_id.get(asset_id)
-        if current is not None:
-            current.update(overlay)
-            current["retired"] = False
-            continue
-        item = {
-            "id": asset_id,
-            "version": int(record["version"]) if str(record["version"]).isdigit() else 1,
-            "kind": "skill",
-            "title": str(payload.get("title") or asset_id),
-            "module": str(payload.get("module") or "hot-load"),
-            "text": str(payload.get("text") or ""),
-            "retired": False,
-            **overlay,
-        }
-        assets.insert(0, item)
-        by_id[asset_id] = item
-    return assets
 
 
 def source(work):

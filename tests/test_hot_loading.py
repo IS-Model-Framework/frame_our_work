@@ -220,3 +220,33 @@ def test_hot_load_active_reads_are_serialized_during_activation():
             assert all(value.isdigit() for value in future.result())
         writer.result()
     assert registry.active("workflow.main")["version"] == "15"
+
+
+def test_hot_load_library_reads_are_serialized_during_activation():
+    store = FowStore(":memory:")
+    registry = HotLoadRegistry(store, actor="alice")
+    registry.register("skill:review", "skill", "0", {"text": "zero"}, activate=True)
+
+    def read_library(_):
+        for _ in range(100):
+            item = next(
+                skill for skill in templates.library(store, "default", registry)
+                if skill["id"] == "review"
+            )
+            assert item["kind"] == "skill"
+            assert item["retired"] is False
+            assert item["text"] in {"zero", "one"}
+
+    def activate_versions(_):
+        for index in range(1, 16):
+            registry.register(
+                "skill:review", "skill", str(index), {"text": "one"}, activate=True
+            )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        readers = [pool.submit(read_library, index) for index in range(7)]
+        writer = pool.submit(activate_versions, 0)
+        for future in readers:
+            future.result()
+        writer.result()
+    assert registry.active("skill:review")["version"] == "15"
