@@ -474,7 +474,7 @@ function shell() {
     ? `${icon("team")}<div><b>${esc(ui.team.principal.handle)}</b><small title="${esc(ui.team.error)}">${ui.team.error ? "同步待处理" : "团队在线"} · ${esc(ui.team.principal.team)}</small></div><button class="plain" data-action="signout">退出</button>`
     : ui.devMode
       ? `${icon("monitor")}<div><b>开发工作区</b><small>仅本机 · 不同步</small></div><button class="plain" data-action="retry-team">退出</button>`
-      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.3")}</small></div>`;
+      : `${icon("monitor")}<div><b>本地工作区</b><small>${ui.running ? "执行器运行中" : "仅此设备"} · v${esc(ui.appVersion || "0.13.4")}</small></div>`;
   syncThemeControls();
 }
 
