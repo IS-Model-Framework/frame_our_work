@@ -460,7 +460,14 @@ function shell() {
       : "";
   document
     .querySelectorAll(".sidebar [data-view]")
-    .forEach((b) => b.classList.toggle("active", b.dataset.view === ui.view));
+    .forEach(
+      (b) =>
+        b.classList.toggle(
+          "active",
+          (b.dataset.view === ui.view ||
+            (b.dataset.view === "skypilot" && ui.view === "monitor" && ui.monitorPanel === "skypilot")),
+        ),
+    );
   $("#recent").innerHTML = ui.works.length
     ? `<h3>最近任务</h3>${ui.works
         .slice(0, 8)
@@ -1093,6 +1100,10 @@ async function handle(el) {
   if (typeof handleBotMonitorAction === "function" && (await handleBotMonitorAction(el))) return;
   if (typeof handleBotLibraryAction === "function" && (await handleBotLibraryAction(el))) return;
   if (view) {
+    if (view === "skypilot") {
+      ui.monitorPanel = "skypilot";
+      return navigate("monitor");
+    }
     if (view === "settings") ui.providers = (await api("/models")).providers;
     if (view === "projects" && typeof loadProjectsData === "function") {
       const teamReady = Boolean(!ui.devMode && ui.team?.principal);

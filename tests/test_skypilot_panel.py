@@ -161,6 +161,15 @@ def test_checked_keyboard_open_and_kernels(panel):
     assert requests.count(DASHBOARD) == 4
 
 
+def test_sidebar_sky_pilot_route_opens_the_monitor_panel(panel):
+    page, replies, requests, _, _ = panel
+    page.locator('.sidebar [data-view="skypilot"]').click()
+    pw.expect(page.get_by_role("heading", name="监控中心 · SkyPilot TPU")).to_be_visible()
+    pw.expect(page.locator("button.sky-open")).to_be_visible()
+    assert page.locator('.sidebar [data-view="skypilot"]').get_attribute("class") == "active"
+    assert requests.count(DASHBOARD) == 1
+
+
 def test_global_refresh_invalidates_a_pending_open(panel):
     page, replies, requests, held, outgoing = panel
     page.get_by_role("tab", name="SkyPilot TPU").click()
