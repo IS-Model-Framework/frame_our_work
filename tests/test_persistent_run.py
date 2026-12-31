@@ -117,6 +117,57 @@ def test_heartbeat_and_worker_finished_api_are_observable(tmp_path):
     store.close()
 
 
+def test_persistent_run_pause_resume_cancel_routes_follow_run_alias_contract(tmp_path):
+    store = FowStore(tmp_path / "lifecycle.db")
+    api = FowApi(store, team_id="team-a")
+    status, run = api.dispatch(
+        "POST",
+        "/api/v2/persistent-runs",
+        {"title": "lifecycle", "tasks": [{"taskId": "task-1"}]},
+    )
+    assert status == 201
+    run_id = run["runId"]
+
+    status, paused = api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    assert status == 200 and paused["status"] == "paused"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "paused"
+    status, resumed = api.dispatch("POST", f"/api/v2/runs/{run_id}/resume", {})
+    assert status == 200 and resumed["status"] == "running"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "running"
+    status, cancelled = api.dispatch("POST", f"/api/v2/runs/{run_id}/cancel", {})
+    assert status == 200 and cancelled["status"] == "cancelled"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "cancelled"
+    store.close()
+
+
+def test_persistent_run_lifecycle_rejects_invalid_and_blocked_transitions(tmp_path):
+    store = FowStore(tmp_path / "lifecycle-invalid.db")
+    api = FowApi(store, team_id="team-a")
+    _, run = api.dispatch(
+        "POST",
+        "/api/v2/persistent-runs",
+        {"title": "lifecycle", "tasks": [{"taskId": "task-1"}]},
+    )
+    run_id = run["runId"]
+
+    status, body = api.dispatch("POST", f"/api/v2/runs/{run_id}/resume", {})
+    assert status == 409 and "cannot resume" in body["error"]
+    api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    api.dispatch("POST", f"/api/v2/runs/{run_id}/cancel", {})
+    status, body = api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    assert status == 409 and "cancelled" in body["error"]
+
+    blocked = api.runtime.persistent_runs.create(
+        team_id="team-a", title="blocked", tasks=[{"taskId": "blocked-task"}]
+    )
+    api.runtime.persistent_runs.worker_finished(
+        blocked["runId"], task_id="blocked-task", status="blocked", reason="needs input"
+    )
+    status, body = api.dispatch("POST", f"/api/v2/runs/{blocked['runId']}/resume", {})
+    assert status == 409 and "blocked" in body["error"]
+    store.close()
+
+
 def test_execution_gate_transitions_are_persisted_at_run_boundary(tmp_path):
     store = FowStore(tmp_path / "gated.db")
     controller = PersistentRunController(store)

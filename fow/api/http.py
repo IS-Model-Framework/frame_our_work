@@ -378,6 +378,8 @@ class FowApi:
                     return 201, self.store.append_persistent_run_event(run_id, data, self.team_id)
             if len(route) == 3 and route[2] == "reconcile" and method == "POST":
                 return 200, self.runtime.persistent_runs.reconcile(run_id, self.team_id)
+            if len(route) == 3 and route[2] in {"pause", "resume", "cancel"} and method == "POST":
+                return 200, getattr(self.runtime.persistent_runs, route[2])(run_id, self.team_id)
             if len(route) == 3 and route[2] == "worker-finished" and method == "POST":
                 return 200, self.runtime.persistent_runs.worker_finished(
                     run_id,
