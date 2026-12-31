@@ -82,6 +82,7 @@ const ui = {
   parent: null,
   serverSession: null,
   authConfig: null,
+  authToken: localStorage.getItem("fow.authToken"),
   devMode: false,
   monitorPanel: "kernels",
   skyDashboard: null,
@@ -561,6 +562,13 @@ async function poll() {
 function renderLogin(session) {
   document.body.classList.add("sign-in");
   const config = ui.authConfig || session;
+  if (config.login_mode === "local") {
+    const message = session.devConfigured === false
+      ? "Local Dev authentication is not configured."
+      : session.error || "Sign in with the configured local Dev account.";
+    content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>Frame Our Work Dev login</h1></div><p class="sub" role="status">${esc(message)}</p><label>Username<input id="dev-username" autocomplete="username" required></label><label>Password<input id="dev-password" type="password" autocomplete="current-password" required></label><div class="actions"><button class="primary" data-action="dev-login" ${session.devConfigured === false ? "disabled" : ""}>Sign in</button><button class="plain" data-action="retry-team">Retry</button></div></div></section>`;
+    return;
+  }
   const message =
     session.diagnostic === "network_unreachable"
       ? "\u65e0\u6cd5\u8fde\u63a5\u56e2\u961f\u670d\u52a1\u5668\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u3001VPN \u6216\u8bc1\u4e66\u540e\u91cd\u8bd5\u3002"
@@ -1045,6 +1053,15 @@ async function handle(el) {
       return startWorkspace();
     case "retry-team":
       return startWorkspace();
+    case "dev-login": {
+      const result = await api("/server/login", {
+        username: $("#dev-username")?.value || "",
+        password: $("#dev-password")?.value || "",
+      });
+      ui.authToken = result.token;
+      localStorage.setItem("fow.authToken", ui.authToken);
+      return startWorkspace();
+    }
     case "save-login-config":
       return saveAuthConfig("login");
     case "dingtalk-login": {
@@ -1254,6 +1271,8 @@ async function handle(el) {
     case "signout":
       blockSkyDashboard("login");
       await api("/server/logout", {});
+      ui.authToken = null;
+      localStorage.removeItem("fow.authToken");
       return location.reload();
     case "save-auth-config":
       return saveAuthConfig("auth");
@@ -1413,7 +1432,11 @@ async function startWorkspace() {
       login_mode: e.login_mode,
       server_url: e.server_url,
     }));
-    if (ui.serverSession.configured && !ui.serverSession.authenticated) {
+    if (!ui.serverSession.authenticated && ui.serverSession.login_mode === "local" && ui.authToken) {
+      ui.authToken = null;
+      localStorage.removeItem("fow.authToken");
+    }
+    if (!ui.serverSession.authenticated && (ui.serverSession.configured || ui.serverSession.login_mode === "local")) {
       renderLogin(ui.serverSession);
       return;
     }
