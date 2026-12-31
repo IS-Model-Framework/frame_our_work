@@ -26,4 +26,4 @@ The report is this file. No remote jobs, remote dispatches, releases, or externa
 
 ## Remaining risks and next action
 
-The policy is wired into `PersistentRunController.observe`, `suggest`, `approve`, and `dispatch_local`; gate state is persisted in `persistent_runs.gate_state_json` and gate commands are recorded in the persistent run event ledger. Remote and release attempts remain disabled by default and are recorded as auditable events. Next action is coordinator review of the local adapter boundary and, if accepted, a follow-up integration for lease/fencing without enabling remote execution.
+The policy is not yet wired into a persistent work API or an external dispatch adapter, so callers must explicitly use `ExecutionGate` and persist its `to_dict()` state. Next action is coordinator review of the contract and, if accepted, a follow-up integration that maps the existing work/evidence ledger to this policy without enabling remote execution.
