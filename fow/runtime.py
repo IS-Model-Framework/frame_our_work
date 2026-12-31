@@ -19,6 +19,7 @@ from .domain import (
     digest_json,
 )
 from .orchestration import RunGraph, TemplateGraph, event_page, events, is_graph, snapshot
+from .persistent_run import PersistentRunController
 from .store import FowStore, StoreError
 
 
@@ -86,6 +87,7 @@ class FowRuntime:
         self.cognitive = cognitive
         self.cognitive_scope = cognitive_scope
         self.trusted_execution = trusted_execution
+        self.persistent_runs = PersistentRunController(store)
 
     def _graph_run(self, work):
         if (

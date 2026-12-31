@@ -135,6 +135,62 @@ class FowStore:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(team_id, project_id, updated_at);
+                CREATE TABLE IF NOT EXISTS persistent_runs (
+                    run_id TEXT PRIMARY KEY,
+                    team_id TEXT NOT NULL,
+                    project_id TEXT,
+                    task_id TEXT,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    backlog_json TEXT NOT NULL DEFAULT '[]',
+                    next_actions_json TEXT NOT NULL DEFAULT '[]',
+                    blocked_reason TEXT,
+                    heartbeat_at TEXT,
+                    last_reconciled_at TEXT,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS persistent_run_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL REFERENCES persistent_runs(run_id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    blocked_reason TEXT,
+                    worker_id TEXT,
+                    heartbeat_at TEXT,
+                    result_json TEXT,
+                    artifact_refs_json TEXT NOT NULL DEFAULT '[]',
+                    version INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS persistent_run_events (
+                    event_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL REFERENCES persistent_runs(run_id) ON DELETE CASCADE,
+                    task_id TEXT,
+                    event_type TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    processed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (run_id, event_id)
+                );
+                CREATE TABLE IF NOT EXISTS persistent_run_checkpoints (
+                    checkpoint_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL REFERENCES persistent_runs(run_id) ON DELETE CASCADE,
+                    task_id TEXT,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    source_event_id TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(run_id, source_event_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_persistent_run_tasks_run ON persistent_run_tasks(run_id, position);
+                CREATE INDEX IF NOT EXISTS idx_persistent_run_events_run ON persistent_run_events(run_id, created_at);
                 CREATE TABLE IF NOT EXISTS works (
                     work_id TEXT PRIMARY KEY,
                     team_id TEXT NOT NULL,
@@ -382,6 +438,340 @@ class FowStore:
                  canonical_json(metadata if metadata is not None else current["metadata"]), utc_now(), task_id, team_id),
             )
         return self.get_task(task_id, team_id)
+
+    def create_persistent_run(
+        self,
+        *,
+        team_id: str,
+        title: str,
+        tasks: Iterable[Mapping[str, Any]] = (),
+        backlog: Iterable[Any] | None = None,
+        next_actions: Iterable[Any] | None = None,
+        project_id: str | None = None,
+        task_id: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        run_id = run_id or self._id("prun")
+        now = utc_now()
+        task_rows = []
+        for position, item in enumerate(tasks):
+            item = dict(item)
+            child_id = str(item.get("taskId") or item.get("id") or self._id("ptask"))
+            task_rows.append(
+                (
+                    child_id,
+                    run_id,
+                    str(item.get("title") or child_id),
+                    "queued",
+                    int(item.get("position", position)),
+                    None,
+                    item.get("workerId"),
+                    None,
+                    None,
+                    canonical_json(list(item.get("artifactRefs") or [])),
+                    0,
+                    now,
+                    now,
+                )
+            )
+        initial_backlog = list(backlog) if backlog is not None else [row[0] for row in task_rows]
+        try:
+            with self.write():
+                self._conn.execute(
+                    "INSERT INTO persistent_runs(run_id,team_id,project_id,task_id,title,status,backlog_json,next_actions_json,metadata_json,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        run_id,
+                        team_id,
+                        project_id,
+                        task_id,
+                        title,
+                        "queued",
+                        canonical_json(self._public(initial_backlog)),
+                        canonical_json(self._public(list(next_actions or []))),
+                        canonical_json(self._public(dict(metadata or {}))),
+                        0,
+                        now,
+                        now,
+                    ),
+                )
+                self._conn.executemany(
+                    "INSERT INTO persistent_run_tasks(task_id,run_id,title,status,position,blocked_reason,worker_id,heartbeat_at,result_json,artifact_refs_json,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    task_rows,
+                )
+        except sqlite3.IntegrityError as exc:
+            raise StoreError("persistent run already exists") from exc
+        return self.get_persistent_run(run_id, team_id)
+
+    @staticmethod
+    def _persistent_task_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "taskId": row["task_id"],
+            "runId": row["run_id"],
+            "title": row["title"],
+            "status": row["status"],
+            "position": row["position"],
+            "blockedReason": row["blocked_reason"],
+            "workerId": row["worker_id"],
+            "heartbeatAt": row["heartbeat_at"],
+            "result": json.loads(row["result_json"]) if row["result_json"] else None,
+            "artifactRefs": json.loads(row["artifact_refs_json"] or "[]"),
+            "version": row["version"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    @staticmethod
+    def _persistent_event_dict(row: sqlite3.Row) -> dict[str, Any]:
+        payload = json.loads(row["payload_json"] or "{}")
+        return {
+            "eventId": row["event_id"],
+            "runId": row["run_id"],
+            "taskId": row["task_id"],
+            "eventType": row["event_type"],
+            "actor": row["actor"],
+            "payload": payload,
+            "data": payload,
+            "processedAt": row["processed_at"],
+            "createdAt": row["created_at"],
+        }
+
+    def get_persistent_run(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        row = self._conn.execute("SELECT * FROM persistent_runs WHERE run_id=?", (run_id,)).fetchone()
+        if not row or (team_id is not None and row["team_id"] != team_id):
+            raise StoreError("persistent run not found")
+        tasks = [
+            self._persistent_task_dict(item)
+            for item in self._conn.execute(
+                "SELECT * FROM persistent_run_tasks WHERE run_id=? ORDER BY position, created_at",
+                (run_id,),
+            ).fetchall()
+        ]
+        checkpoints = [
+            {
+                "checkpointId": item["checkpoint_id"],
+                "runId": item["run_id"],
+                "taskId": item["task_id"],
+                "kind": item["kind"],
+                "status": item["status"],
+                "sourceEventId": item["source_event_id"],
+                "payload": json.loads(item["payload_json"] or "{}"),
+                "createdAt": item["created_at"],
+            }
+            for item in self._conn.execute(
+                "SELECT * FROM persistent_run_checkpoints WHERE run_id=? ORDER BY created_at",
+                (run_id,),
+            ).fetchall()
+        ]
+        return {
+            "runId": row["run_id"],
+            "teamId": row["team_id"],
+            "projectId": row["project_id"],
+            "taskId": row["task_id"],
+            "title": row["title"],
+            "status": row["status"],
+            "backlog": json.loads(row["backlog_json"] or "[]"),
+            "nextActions": json.loads(row["next_actions_json"] or "[]"),
+            "blockedReason": row["blocked_reason"],
+            "heartbeatAt": row["heartbeat_at"],
+            "lastReconciledAt": row["last_reconciled_at"],
+            "version": row["version"],
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "tasks": tasks,
+            "checkpoints": checkpoints,
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def list_persistent_runs(self, team_id: str = "default") -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT run_id FROM persistent_runs WHERE team_id=? ORDER BY updated_at DESC", (team_id,)
+        ).fetchall()
+        return [self.get_persistent_run(row["run_id"], team_id) for row in rows]
+
+    def append_persistent_run_event(
+        self,
+        run_id: str,
+        payload: Mapping[str, Any],
+        team_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.get_persistent_run(run_id, team_id)
+        event_id = str(payload.get("eventId") or payload.get("id") or "").strip()
+        if not event_id:
+            raise StoreError("eventId is required")
+        event_type = str(payload.get("eventType") or payload.get("type") or "observation")
+        data = payload.get("data") if isinstance(payload.get("data"), Mapping) else payload.get("payload", {})
+        if not isinstance(data, Mapping):
+            raise StoreError("event data must be an object")
+        task_id = payload.get("taskId") or data.get("taskId")
+        with self.write():
+            existing = self._conn.execute(
+                "SELECT * FROM persistent_run_events WHERE run_id=? AND event_id=?", (run_id, event_id)
+            ).fetchone()
+            if existing:
+                return self._persistent_event_dict(existing)
+            if task_id and not self._conn.execute(
+                "SELECT 1 FROM persistent_run_tasks WHERE run_id=? AND task_id=?", (run_id, task_id)
+            ).fetchone():
+                raise StoreError("task does not belong to persistent run")
+            self._conn.execute(
+                "INSERT INTO persistent_run_events(event_id,run_id,task_id,event_type,actor,payload_json,created_at) VALUES(?,?,?,?,?,?,?)",
+                (event_id, run_id, task_id, event_type, str(payload.get("actor") or "system"), canonical_json(self._public(dict(data))), utc_now()),
+            )
+        return self._persistent_event_dict(
+            self._conn.execute(
+                "SELECT * FROM persistent_run_events WHERE run_id=? AND event_id=?", (run_id, event_id)
+            ).fetchone()
+        )
+
+    def get_persistent_run_events(
+        self, run_id: str, team_id: str | None = None, *, event_type: str | None = None
+    ) -> list[dict[str, Any]]:
+        self.get_persistent_run(run_id, team_id)
+        query = "SELECT * FROM persistent_run_events WHERE run_id=?"
+        args: list[Any] = [run_id]
+        if event_type:
+            query += " AND event_type=?"
+            args.append(event_type)
+        query += " ORDER BY created_at, event_id"
+        return [self._persistent_event_dict(row) for row in self._conn.execute(query, args).fetchall()]
+
+    def record_persistent_checkpoint(
+        self,
+        run_id: str,
+        *,
+        kind: str,
+        status: str,
+        payload: Mapping[str, Any] | None = None,
+        task_id: str | None = None,
+        source_event_id: str | None = None,
+        checkpoint_id: str | None = None,
+        team_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.get_persistent_run(run_id, team_id)
+        checkpoint_id = checkpoint_id or self._id("checkpoint")
+        with self.write():
+            if source_event_id:
+                existing = self._conn.execute(
+                    "SELECT * FROM persistent_run_checkpoints WHERE run_id=? AND source_event_id=?",
+                    (run_id, source_event_id),
+                ).fetchone()
+                if existing:
+                    return next(
+                        item
+                        for item in self.get_persistent_run(run_id, team_id)["checkpoints"]
+                        if item["checkpointId"] == existing["checkpoint_id"]
+                    )
+            self._conn.execute(
+                "INSERT INTO persistent_run_checkpoints(checkpoint_id,run_id,task_id,kind,status,source_event_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                (checkpoint_id, run_id, task_id, kind, status, source_event_id, canonical_json(self._public(dict(payload or {}))), utc_now()),
+            )
+        return next(item for item in self.get_persistent_run(run_id, team_id)["checkpoints"] if item["checkpointId"] == checkpoint_id)
+
+    def reconcile_persistent_run(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        self.get_persistent_run(run_id, team_id)
+        processed: list[str] = []
+        with self.write():
+            run = self._conn.execute("SELECT * FROM persistent_runs WHERE run_id=?", (run_id,)).fetchone()
+            events = self._conn.execute(
+                "SELECT * FROM persistent_run_events WHERE run_id=? AND processed_at IS NULL ORDER BY created_at, event_id",
+                (run_id,),
+            ).fetchall()
+            backlog = json.loads(run["backlog_json"] or "[]")
+            next_actions = json.loads(run["next_actions_json"] or "[]")
+            heartbeat_at = run["heartbeat_at"]
+            blocked_reason = None
+            changed = bool(events)
+            for event in events:
+                payload = json.loads(event["payload_json"] or "{}")
+                event_type = event["event_type"]
+                task_id = event["task_id"] or payload.get("taskId")
+                if event_type in {"heartbeat", "worker_heartbeat"}:
+                    heartbeat_at = event["created_at"]
+                    if task_id:
+                        self._conn.execute(
+                            "UPDATE persistent_run_tasks SET heartbeat_at=?,worker_id=COALESCE(?,worker_id),updated_at=? WHERE run_id=? AND task_id=?",
+                            (heartbeat_at, payload.get("workerId"), heartbeat_at, run_id, task_id),
+                        )
+                elif event_type == "worker_finished":
+                    if not task_id:
+                        raise StoreError("worker_finished requires taskId")
+                    task = self._conn.execute(
+                        "SELECT * FROM persistent_run_tasks WHERE run_id=? AND task_id=?", (run_id, task_id)
+                    ).fetchone()
+                    if not task:
+                        raise StoreError("task does not belong to persistent run")
+                    status = str(payload.get("status") or "succeeded")
+                    if status not in {"succeeded", "failed", "blocked"}:
+                        raise StoreError("unsupported worker_finished status")
+                    reason = payload.get("reason") if status == "blocked" else None
+                    result = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload.get("output")
+                    refs = payload.get("artifactRefs") or payload.get("artifacts") or []
+                    self._conn.execute(
+                        "UPDATE persistent_run_tasks SET status=?,blocked_reason=?,result_json=?,artifact_refs_json=?,heartbeat_at=?,version=version+1,updated_at=? WHERE run_id=? AND task_id=?",
+                        (status, reason, canonical_json(self._public(result)) if result is not None else None, canonical_json(self._public(list(refs))), event["created_at"], event["created_at"], run_id, task_id),
+                    )
+                    backlog = [item for item in backlog if not (item == task_id or (isinstance(item, Mapping) and item.get("taskId") == task_id))]
+                    for action in payload.get("nextActions") or []:
+                        key = action.get("id") if isinstance(action, Mapping) else str(action)
+                        if not any((item.get("id") if isinstance(item, Mapping) else str(item)) == key for item in next_actions):
+                            next_actions.append(self._public(action))
+                    heartbeat_at = event["created_at"]
+                    if isinstance(payload.get("reviewCheckpoint"), Mapping):
+                        checkpoint = payload["reviewCheckpoint"]
+                        checkpoint_id = str(checkpoint.get("checkpointId") or f"{event['event_id']}:review")
+                        self._conn.execute(
+                            "INSERT OR IGNORE INTO persistent_run_checkpoints(checkpoint_id,run_id,task_id,kind,status,source_event_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (checkpoint_id, run_id, task_id, "review", str(checkpoint.get("status") or "pending"), event["event_id"], canonical_json(self._public(dict(checkpoint))), event["created_at"]),
+                        )
+                elif event_type in {"review", "review_checkpoint"}:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO persistent_run_checkpoints(checkpoint_id,run_id,task_id,kind,status,source_event_id,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                        (f"{event['event_id']}:checkpoint", run_id, task_id, "review", str(payload.get("status") or "pending"), event["event_id"], canonical_json(self._public(payload)), event["created_at"]),
+                    )
+                self._conn.execute(
+                    "UPDATE persistent_run_events SET processed_at=? WHERE run_id=? AND event_id=?",
+                    (utc_now(), run_id, event["event_id"]),
+                )
+                processed.append(event["event_id"])
+
+            task_rows = self._conn.execute(
+                "SELECT status, blocked_reason FROM persistent_run_tasks WHERE run_id=? ORDER BY position", (run_id,)
+            ).fetchall()
+            statuses = [item["status"] for item in task_rows]
+            if not statuses:
+                status = "queued"
+            elif all(item == "succeeded" for item in statuses):
+                status = "completed"
+            elif any(item == "failed" for item in statuses):
+                status = "failed"
+            elif any(item in {"queued", "running"} for item in statuses):
+                status = "running" if changed or heartbeat_at else "queued"
+            else:
+                status = "blocked"
+                blocked_reason = next((item["blocked_reason"] for item in task_rows if item["blocked_reason"]), None)
+            now = utc_now()
+            self._conn.execute(
+                "UPDATE persistent_runs SET status=?,backlog_json=?,next_actions_json=?,blocked_reason=?,heartbeat_at=?,last_reconciled_at=?,version=version+?,updated_at=? WHERE run_id=?",
+                (status, canonical_json(self._public(backlog)), canonical_json(self._public(next_actions)), blocked_reason, heartbeat_at, now, int(changed), now, run_id),
+            )
+        result = self.get_persistent_run(run_id, team_id)
+        result["processedEventIds"] = processed
+        result["readyTasks"] = [item for item in result["tasks"] if item["status"] in {"queued", "running"}]
+        result["blockedTasks"] = [item for item in result["tasks"] if item["status"] == "blocked"]
+        return result
+
+    def heartbeat_persistent_run(
+        self, run_id: str, *, task_id: str | None = None, worker_id: str | None = None,
+        event_id: str | None = None, team_id: str | None = None,
+    ) -> dict[str, Any]:
+        event_id = event_id or self._id("heartbeat")
+        self.append_persistent_run_event(
+            run_id,
+            {"eventId": event_id, "eventType": "heartbeat", "taskId": task_id, "data": {"taskId": task_id, "workerId": worker_id}},
+            team_id,
+        )
+        return self.reconcile_persistent_run(run_id, team_id)
 
     def _row_json(self, row: sqlite3.Row | None, key: str) -> Any:
         return json.loads(row[key]) if row and row[key] else None

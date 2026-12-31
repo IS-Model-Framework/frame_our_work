@@ -3,6 +3,7 @@
 from .bots import BotCatalog, BotEvent, builtin_catalog, pallaskernels_bot
 from .domain import BotDefinition, BotTemplateInstance, RunBot, TrialStatus, WorkStatus
 from .execution_gates import ExecutionGate, GateError, GateStage, RollbackPlan
+from .persistent_run import PersistentRunController
 from .store import FowStore
 from .update import APP_VERSION
 
@@ -19,6 +20,7 @@ __all__ = [
     "GateError",
     "GateStage",
     "RollbackPlan",
+    "PersistentRunController",
     "RunBot",
     "builtin_catalog",
     "pallaskernels_bot",

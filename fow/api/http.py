@@ -340,6 +340,67 @@ class FowApi:
 
     def _route(self, method, route, data, query=None):
         query = query or {}
+        if route == ["persistent-runs"]:
+            if method == "GET":
+                return 200, {"runs": self.store.list_persistent_runs(self.team_id)}
+            if method == "POST":
+                tasks = data.get("tasks") or []
+                return 201, self.runtime.persistent_runs.create(
+                    team_id=self.team_id,
+                    title=str(data["title"]),
+                    tasks=tasks,
+                    backlog=data.get("backlog"),
+                    next_actions=data.get("nextActions"),
+                    project_id=data.get("projectId"),
+                    task_id=data.get("taskId"),
+                    metadata=data.get("metadata"),
+                    run_id=data.get("runId"),
+                )
+        if route and route[0] == "persistent-runs" and len(route) >= 2:
+            run_id = route[1]
+            if len(route) == 2 and method == "GET":
+                return 200, self.store.get_persistent_run(run_id, self.team_id)
+            if len(route) == 3 and route[2] == "events":
+                if method == "GET":
+                    return 200, {"events": self.store.get_persistent_run_events(run_id, self.team_id)}
+                if method == "POST":
+                    return 201, self.store.append_persistent_run_event(run_id, data, self.team_id)
+            if len(route) == 3 and route[2] == "reconcile" and method == "POST":
+                return 200, self.runtime.persistent_runs.reconcile(run_id, self.team_id)
+            if len(route) == 3 and route[2] == "worker-finished" and method == "POST":
+                return 200, self.runtime.persistent_runs.worker_finished(
+                    run_id,
+                    task_id=str(data["taskId"]),
+                    status=str(data.get("status") or "succeeded"),
+                    result=data.get("result") or data.get("output"),
+                    next_actions=data.get("nextActions") or [],
+                    artifact_refs=data.get("artifactRefs") or [],
+                    reason=data.get("reason"),
+                    review_checkpoint=data.get("reviewCheckpoint"),
+                    event_id=data.get("eventId"),
+                    actor=self.actor,
+                    team_id=self.team_id,
+                )
+            if len(route) == 3 and route[2] == "heartbeat" and method == "POST":
+                return 200, self.runtime.persistent_runs.heartbeat(
+                    run_id,
+                    task_id=data.get("taskId"),
+                    worker_id=data.get("workerId"),
+                    event_id=data.get("eventId"),
+                    team_id=self.team_id,
+                )
+            if len(route) == 3 and route[2] == "review-checkpoint" and method == "POST":
+                return 200, self.runtime.persistent_runs.review_checkpoint(
+                    run_id,
+                    status=str(data.get("status") or "pending"),
+                    payload=data.get("payload"),
+                    task_id=data.get("taskId"),
+                    event_id=data.get("eventId"),
+                    actor=self.actor,
+                    team_id=self.team_id,
+                )
+        if route and route[0] == "runs" and len(route) >= 2 and route[1].startswith("prun_"):
+            return self._route(method, ["persistent-runs", *route[1:]], data, query)
         if route == ["bots"]:
             if method == "GET":
                 return 200, self._get_bots(query)
