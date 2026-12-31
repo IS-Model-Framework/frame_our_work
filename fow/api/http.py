@@ -80,7 +80,12 @@ class FowApi:
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
-        self.flex = Flex(store, self.executor.providers)
+        self.flex = Flex(
+            store,
+            self.executor.providers,
+            actor=self.actor,
+            authority=self.authority,
+        )
         self.cpu = FowRuntime(store, cpu.CpuAttentionHarness())
         self.cpu.register_repository(
             binding_id=cpu.BINDING,
@@ -123,15 +128,10 @@ class FowApi:
             return ExecutionGate(work["work_id"])
         return ExecutionGate(work["work_id"], state=GateState.from_dict(records[-1]["payload"]))
 
-    def _save_execution_gate(self, gate):
-        with self.store.write():
-            self.store.add_evidence(
-                gate.run_id,
-                "execution_gate",
-                gate.state.to_dict(),
-                trusted=False,
-            )
-            return self.store.get_work(gate.run_id)
+    def _save_execution_gate(self, gate, expected_version):
+        return self.store.persist_execution_gate(
+            gate.run_id, gate.state.to_dict(), expected_version
+        )
 
     def _execution_gate_action(self, work, action, data):
         gate = self._execution_gate(work)
@@ -190,7 +190,7 @@ class FowApi:
             )
         else:
             gate.block(data["reason"], actor=self.actor, authority=self.authority)
-        updated = self._save_execution_gate(gate)
+        updated = self._save_execution_gate(gate, work["version"])
         return 200, {"work": updated, "gate": gate.state.to_dict()}
 
     def dispatch(self, method, path, body):

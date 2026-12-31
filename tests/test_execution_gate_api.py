@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import threading
+
 from fow.api.http import FowApi
 from fow.domain import WorkStatus
+from fow.sharing import work_record
 from fow.store import FowStore
 
 
@@ -73,5 +76,85 @@ def test_remote_and_release_api_transitions_only_record_authorization(tmp_path):
         for api in (release, remote, local):
             if api:
                 api.executor.close()
+        store.close()
+
+
+def test_execution_gate_transitions_use_compare_and_set(tmp_path):
+    db_path = tmp_path / "gate-cas.db"
+    first_store = FowStore(db_path)
+    first = FowApi(first_store, actor="operator-1", authority="operator")
+    work = first.runtime.create_work(
+        team_id="default", title="CAS work", objective="Reject stale gates", created_by="operator-1"
+    )
+    wid = work["work_id"]
+    assert call(
+        first,
+        wid,
+        "observe",
+        {"evidence": {"revision": "r1"}, "evidenceId": "obs-1", "environmentDigest": "env-1"},
+    )[0] == 200
+    second_store = FowStore(db_path)
+    second = FowApi(second_store, actor="operator-1", authority="operator")
+    barrier = threading.Barrier(2)
+    for api in (first, second):
+        original = api._save_execution_gate
+
+        def synchronized(gate, expected_version, original=original):
+            barrier.wait(timeout=5)
+            return original(gate, expected_version)
+
+        api._save_execution_gate = synchronized
+
+    results = []
+
+    def suggest(api):
+        results.append(call(api, wid, "suggest", {"suggestion": {"operation": "local"}}))
+
+    threads = [threading.Thread(target=suggest, args=(api,)) for api in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    try:
+        assert sorted(status for status, _ in results) == [200, 409]
+        conflict = next(body for status, body in results if status == 409)
+        assert conflict == {"error": "execution gate conflict: refresh and retry"}
+        current = first_store.get_work(wid)
+        assert current["version"] == 2
+        assert len([e for e in current["evidence"] if e["kind"] == "execution_gate"]) == 2
+    finally:
+        first.executor.close()
+        second.executor.close()
+        first_store.close()
+        second_store.close()
+
+
+def test_execution_gate_projection_survives_restart(tmp_path):
+    db_path = tmp_path / "gate-projection.db"
+    store = FowStore(db_path)
+    api = FowApi(store, actor="operator-1", authority="operator")
+    work = api.runtime.create_work(
+        team_id="default", title="Projected gate", objective="Reconcile gate state", created_by="operator-1"
+    )
+    wid = work["work_id"]
+    assert call(
+        api,
+        wid,
+        "observe",
+        {"evidence": {"revision": "r1"}, "evidenceId": "obs-1", "environmentDigest": "env-1"},
+    )[0] == 200
+    assert call(api, wid, "suggest", {"suggestion": {"operation": "local"}})[0] == 200
+    projected = work_record(store.get_work(wid))
+    assert projected["executionGate"]["stage"] == "suggest"
+    assert projected["executionGate"]["evidenceDigest"]
+    assert projected["executionGate"]["audit"][-1]["action"] == "suggest"
+    api.executor.close()
+    store.close()
+    store = FowStore(db_path)
+    try:
+        projected = work_record(store.get_work(wid))
+        assert projected["executionGate"]["stage"] == "suggest"
+        assert projected["executionGate"]["audit"][-1]["toStage"] == "suggest"
+    finally:
         store.close()
 

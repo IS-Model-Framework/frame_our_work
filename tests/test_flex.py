@@ -241,6 +241,19 @@ def lab(tmp_path, monkeypatch, request):
         dict(confirmed=True, digest=w["draft"]["digest"], version=w["version"]),
     )
     assert code == 200, w
+    for action, body in (
+        (
+            "observe",
+            {"evidence": {"profile": "flex", "revision": rev}, "evidenceId": "flex-obs", "environmentDigest": "flex-env"},
+        ),
+        ("suggest", {"suggestion": {"operation": "local"}}),
+        ("approve", {"scope": "local", "rollback": {"action": "restore", "checkpoint": "flex-cp"}}),
+    ):
+        code, result = api.dispatch(
+            "POST", f"/api/v2/works/{w['work_id']}/execution-gate/{action}", body
+        )
+        assert code == 200, result
+        w = result["work"]
     jobs = []
     settings = {"repeat": False, "regress": False}
 
@@ -277,7 +290,35 @@ def lab(tmp_path, monkeypatch, request):
         store = FowStore(tmp_path / "state.db")
         api = FowApi(store)
 
+    def rearm_gate():
+        nonlocal w
+        for action, body in (
+            (
+                "observe",
+                {"evidence": {"profile": "flex", "revision": rev, "rearmed": True}, "evidenceId": "flex-obs-rearmed", "environmentDigest": "flex-env"},
+            ),
+            ("suggest", {"suggestion": {"operation": "local", "rearmed": True}}),
+            ("approve", {"scope": "local", "rollback": {"action": "restore", "checkpoint": "flex-cp-rearmed"}}),
+        ):
+            code, result = api.dispatch(
+                "POST", f"/api/v2/works/{w['work_id']}/execution-gate/{action}", body
+            )
+            assert code == 200, result
+            w = result["work"]
+
+    def gate_action(action, body):
+        nonlocal w
+        code, result = api.dispatch(
+            "POST", f"/api/v2/works/{w['work_id']}/execution-gate/{action}", body
+        )
+        assert code == 200, result
+        w = result["work"]
+        return w
+
     settings["restart"] = restart
+    settings["rearm"] = rearm_gate
+    settings["gate"] = gate_action
+    settings["api"] = lambda: api
     yield run, settings, jobs
     assert (
         git(repo, "branch", "--show-current") == "perf/flex"
@@ -317,12 +358,27 @@ def test_submit_with_consent_and_export_only_verified_branch(lab):
     run("export", 409, confirmed=True, candidateId="other")
     original = (tree / CONFIG).read_text()
     (tree / CONFIG).write_text("do not overwrite")
-    run("export", 409, confirmed=True, candidateId=w["verification"]["candidateId"])
+    run("export", 400, confirmed=True, candidateId=w["verification"]["candidateId"])
     (tree / CONFIG).write_text(original)
+    settings["rearm"]()
     w = run("export", confirmed=True, candidateId=w["verification"]["candidateId"])
     assert w["status"] == "exported" and (tree / CONFIG).read_text().count(": 12") == 3
     assert git(tree, "diff", "--name-only") == CONFIG
     run("export", 409, confirmed=True, candidateId=w["verification"]["candidateId"])
+
+
+def test_flex_submit_cannot_bypass_execution_gate(lab):
+    run, settings, jobs = lab
+    w = run("prepare", heads=12)
+    settings["gate"]("block", {"reason": "manual hold"})
+    api = settings["api"]()
+    status, result = api.dispatch(
+        "POST",
+        f"/api/v2/works/{w['work_id']}/submit",
+        {"version": api.store.get_work(w["work_id"])["version"], "confirmed": True},
+    )
+    assert status == 400 and "blocked" in result["error"]
+    assert not jobs
 
 
 def test_repack_only_unsent_legacy_job(lab, monkeypatch):
@@ -350,7 +406,7 @@ def test_uncertain_launch_reconciles_without_resubmission(lab):
     run, settings, jobs = lab
     w = run("prepare")
     settings["unknown"] = True
-    w = run("submit", 409, confirmed=True)
+    w = run("submit", 400, confirmed=True)
     assert last(w, "dispatch")["state"] == "unknown"
     settings["restart"]()
     run("repack", 409)
