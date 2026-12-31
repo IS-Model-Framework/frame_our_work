@@ -18,6 +18,7 @@ from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..execution_gates import ExecutionGate, GateState, RollbackPlan
 from ..executor import LocalExecutor
+from ..hot_loading import HotLoadRegistry
 from ..memory_refresh import (
     DEFAULT_TICK_INTERVAL_SECONDS,
     LocalMemoryRefreshRuntime,
@@ -77,6 +78,7 @@ class FowApi:
         self.model = model
         self.actor = actor
         self.authority = authority
+        self.hot_load = HotLoadRegistry(store, team_id=team_id, actor=actor)
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
@@ -434,6 +436,43 @@ class FowApi:
                 )
         if route and route[0] == "runs" and len(route) >= 2 and route[1].startswith("prun_"):
             return self._route(method, ["persistent-runs", *route[1:]], data, query)
+        if route == ["hot-load", "proposals"] and method == "GET":
+            return 200, {"proposals": self.hot_load.proposals()}
+        if route == ["hot-load"]:
+            if method == "GET":
+                return 200, {"active": self.hot_load.active(), "proposals": self.hot_load.proposals()}
+            if method == "POST":
+                result = self.hot_load.register(
+                    data.get("resourceId", data.get("resource_id")),
+                    data.get("kind"),
+                    data.get("version", data.get("versionId")),
+                    data.get("payload", data.get("content")),
+                    checksum=data.get("checksum"),
+                    schema_version=data.get("schemaVersion", data.get("schema_version", "1")),
+                    compatibility=data.get("compatibility"),
+                    activate=bool(data.get("activate", False)),
+                    propose=bool(data.get("propose", False)),
+                    reason=data.get("reason", ""),
+                )
+                return (202 if result.get("proposal") else 201), result
+        if len(route) >= 2 and route[0] == "hot-load":
+            resource_id = route[1]
+            if len(route) == 2 and method == "GET":
+                return 200, {
+                    "resourceId": resource_id,
+                    "active": self.hot_load.active(resource_id),
+                    "versions": self.hot_load.versions(resource_id),
+                    "proposals": self.hot_load.proposals(resource_id),
+                    "audit": self.hot_load.audit(resource_id),
+                }
+            if len(route) == 3 and route[2] == "activate" and method == "POST":
+                return 200, self.hot_load.activate(resource_id, data.get("version", data.get("versionId")))
+            if len(route) == 3 and route[2] == "rollback" and method == "POST":
+                return 200, self.hot_load.rollback(resource_id, data.get("version", data.get("versionId")))
+            if len(route) == 3 and route[2] == "approve" and method == "POST":
+                return 200, self.hot_load.approve(resource_id, data.get("proposalId", data.get("proposal_id")))
+            if len(route) == 3 and route[2] == "audit" and method == "GET":
+                return 200, {"resourceId": resource_id, "events": self.hot_load.audit(resource_id)}
         if route == ["bots"]:
             if method == "GET":
                 return 200, self._get_bots(query)
