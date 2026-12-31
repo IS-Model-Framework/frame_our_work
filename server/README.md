@@ -76,6 +76,8 @@ python fow_app.py --login-mode dingtalk --browser
 
 For offline experiments use `python fow_app.py --login-mode local --browser` or select **本地模式** in the login/settings page. The local-only API remains loopback-bound and never accepts a non-local HTTP team URL.
 
+For development and test integration, the Hub also has a deterministic `MockAuthProvider`. Enable it only with `FOW_ENV=development` (or `test`) and `FOW_MOCK_AUTH_ENABLED=true`; it creates the same short-lived Bearer session and principal permissions as DingTalk, but does not read DingTalk credentials, redirect configuration, or `members.json`. The provider is rejected in all other environments and is not a production login fallback.
+
 The desktop first calls its local `/api/v2/server/session`; the bridge then calls Hub `GET /health`. After the login button is enabled, it calls Hub `POST /api/v1/auth/dingtalk/start`, opens the returned official `https://login.dingtalk.com/oauth2/auth?...` URL, and waits for DingTalk to call the registered `GET /api/v1/auth/dingtalk/callback` with `state` and `authCode`. The desktop polls Hub `POST /api/v1/auth/dingtalk/finish` until the five-minute pairing expires; only then does it create the authenticated team session and start sync.
 
 For a clean acceptance, verify the public endpoint with a strict client before opening the desktop:

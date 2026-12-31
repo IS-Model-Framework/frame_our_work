@@ -570,19 +570,25 @@ class DesktopTeam:
                     return 200, {
                         "configured": True,
                         "authenticated": False,
-                        "ready": health["dingtalkConfigured"],
+                        "ready": health.get("authConfigured", health["dingtalkConfigured"]),
                         "diagnostic": (
-                            "dingtalk_unconfigured" if not health["dingtalkConfigured"] else "ready"
+                            "dingtalk_unconfigured"
+                            if not health.get("authConfigured", health["dingtalkConfigured"])
+                            and health.get("authProvider", "dingtalk") == "dingtalk"
+                            else "auth_unconfigured"
+                            if not health.get("authConfigured", health["dingtalkConfigured"])
+                            else "ready"
                         ),
                     }
                 if not s and method == "POST" and path == "/api/v2/server/login":
                     info = self.client.request("/api/v1/auth/dingtalk/start", {})
-                    if not info["authorizationUrl"].startswith(
+                    provider = info.get("provider", "dingtalk")
+                    if provider != "mock" and not info["authorizationUrl"].startswith(
                         "https://login.dingtalk.com/oauth2/auth?"
                     ):
                         raise ValueError
                     self.pair = {k: info[k] for k in ("proof", "state")}
-                    if not webbrowser.open(info["authorizationUrl"]):
+                    if provider != "mock" and not webbrowser.open(info["authorizationUrl"]):
                         raise StoreError("无法打开系统浏览器")
                     return 200, {"pending": True}
                 if not s and method == "POST" and path == "/api/v2/server/finish" and self.pair:

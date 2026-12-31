@@ -1,0 +1,85 @@
+import json
+import threading
+from http.server import ThreadingHTTPServer
+from urllib.request import Request, urlopen
+
+import pytest
+
+from server.fow_server import Hub, make_handler
+
+
+def test_mock_auth_is_dev_test_only_and_needs_no_dingtalk_inputs(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {
+            "FOW_ENV": "test",
+            "FOW_MOCK_AUTH_ENABLED": "true",
+            "FOW_MOCK_AUTH_TEAM_ID": "sandbox",
+        },
+        {},
+    )
+    try:
+        assert hub.auth_provider.name == "mock"
+        pair = hub.start()
+        assert pair["provider"] == "mock"
+        result = hub.finish(pair)
+        assert result["principal"]["teamId"] == "sandbox"
+        assert hub.principal(result["token"]) == result["principal"]
+    finally:
+        hub.db.close()
+
+
+@pytest.mark.parametrize("environment", ["production", "staging", ""])
+def test_mock_auth_cannot_be_enabled_outside_dev_or_test(tmp_path, environment):
+    with pytest.raises(ValueError, match="FOW_ENV"):
+        Hub(
+            tmp_path / "team.db",
+            {"FOW_ENV": environment, "FOW_MOCK_AUTH_ENABLED": "true"},
+            {},
+        )
+
+
+def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {"FOW_ENV": "development", "FOW_MOCK_AUTH_ENABLED": True},
+        {},
+    )
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(hub))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{httpd.server_port}"
+
+    def request(path, method="GET", body=None, token=None):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        req = Request(
+            base + path,
+            data=None if body is None else json.dumps(body).encode(),
+            method=method,
+            headers=headers,
+        )
+        try:
+            with urlopen(req) as response:
+                return response.status, json.load(response)
+        except Exception as exc:
+            return exc.code, json.load(exc)
+
+    try:
+        status, pair = request("/api/v1/auth/dingtalk/start", "POST", {})
+        assert status == 200 and pair["provider"] == "mock"
+        status, session = request("/api/v1/auth/dingtalk/finish", "POST", pair)
+        assert status == 200
+        token = session["token"]
+        status, principal = request("/api/v1/session", token=token)
+        assert status == 200 and principal["role"] == "author"
+        status, _ = request("/api/v1/auth/logout", "POST", {}, token)
+        assert status == 200
+        status, _ = request("/api/v1/session", token=token)
+        assert status == 401
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        hub.db.close()
+
