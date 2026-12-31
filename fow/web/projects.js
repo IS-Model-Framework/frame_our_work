@@ -20,6 +20,10 @@ function ensureProjectsState() {
       tasksLoadedFor: null,
       tasksLoading: false,
       tasksError: null,
+      projectOverview: null,
+      projectOverviewFor: null,
+      projectOverviewLoading: false,
+      projectOverviewError: null,
       createProjectOpen: false,
       createProjectError: null,
       projectDraft: { name: "", projectId: "", status: "active" },
@@ -41,6 +45,32 @@ function ensureProjectsState() {
     };
   }
   return ui.projectsState;
+}
+
+async function loadProjectOverview(projectId, opts = {}) {
+  const st = ensureProjectsState();
+  if (!isProjectsTeamMode() || !projectId) {
+    st.projectOverview = null;
+    st.projectOverviewFor = null;
+    st.projectOverviewError = null;
+    return;
+  }
+  st.projectOverviewLoading = true;
+  if (!opts.keepError) st.projectOverviewError = null;
+  if (ui.view === "projects" && !opts.silentRender) render();
+  try {
+    st.projectOverview = await api(`/projects/${encodeURIComponent(projectId)}/overview`);
+    st.projectOverviewFor = projectId;
+    st.projectOverviewError = null;
+  } catch (err) {
+    st.projectOverviewError = err;
+    if (!opts.silentToast) {
+      window.fowFeedback?.toastError?.(err, { title: "Project Overview load failed" });
+    }
+  } finally {
+    st.projectOverviewLoading = false;
+    if (ui.view === "projects" && !opts.silentRender) render();
+  }
 }
 
 function isProjectsTeamMode() {
@@ -112,6 +142,9 @@ async function loadProjectTasks(projectId, opts = {}) {
     st.tasks = [];
     st.tasksLoadedFor = null;
     st.tasksError = null;
+      st.projectOverview = null;
+      st.projectOverviewFor = null;
+      st.projectOverviewError = null;
     return;
   }
   st.tasksLoading = true;
@@ -242,6 +275,12 @@ async function loadProjectsData(opts = {}) {
             st.tasksLoadedFor = null;
             st.tasksError = null;
           }),
+      st.selectedProjectId
+        ? loadProjectOverview(st.selectedProjectId, {
+            silentRender: true,
+            silentToast: opts.silentToast,
+          })
+        : Promise.resolve(),
       loadPendingMigrations({
         append: false,
         silentRender: true,
@@ -362,6 +401,46 @@ function renderPendingMigrationsSection(st) {
     ${errorHtml}
     ${bodyHtml}
     ${footerHtml}
+  </section>`;
+}
+
+function renderProjectOverviewSection(st, selected) {
+  const overview = st.projectOverviewFor === selected?.projectId ? st.projectOverview : null;
+  if (st.projectOverviewError) {
+    return `<section class="project-overview-card" data-project-overview="error" role="alert">
+      <h2>Project Overview</h2>
+      <p>${esc(st.projectOverviewError.message || "Project Overview is unavailable")}</p>
+    </section>`;
+  }
+  if (!overview) {
+    return `<section class="project-overview-card" data-project-overview="loading" aria-busy="${st.projectOverviewLoading}">
+      <h2>Project Overview</h2><p>${st.projectOverviewLoading ? "Loading project-owned records..." : "No project overview loaded."}</p>
+    </section>`;
+  }
+  const features = Array.isArray(overview.features) ? overview.features : [];
+  const statusCounts = Object.fromEntries(
+    (overview.supportedFeatureStatuses || []).map((status) => [status, features.filter((item) => item?.status === status).length]),
+  );
+  const list = (items, empty) =>
+    Array.isArray(items) && items.length
+      ? `<ul>${items.map((item) => `<li>${esc(typeof item === "string" ? item : item?.title || item?.name || JSON.stringify(item))}</li>`).join("")}</ul>`
+      : `<p class="sub">${empty}</p>`;
+  return `<section class="project-overview-card" data-project-overview="ready" aria-label="Project Overview">
+    <div class="spread"><div><h2>Project Overview</h2><p class="sub">Project-owned scope only. FOW maintenance records are excluded.</p></div><div class="actions"><span class="meta-chip">scope: project</span><button type="button" class="plain" data-action="refresh-project-overview">Refresh</button></div></div>
+    <div class="project-overview-meta">
+      <span><b>Owner</b> ${esc(overview.owner || "Not exposed")}</span>
+      <span><b>Needs human</b> ${esc(Array.isArray(overview.needsHuman) ? overview.needsHuman.length : overview.needsHuman ? "yes" : "no")}</span>
+      <span><b>Linked runs</b> ${Array.isArray(overview.runs) ? overview.runs.length : 0}</span>
+    </div>
+    <div class="project-status-strip" aria-label="Feature status counts">
+      ${(overview.supportedFeatureStatuses || []).map((status) => `<span class="status-chip status-${esc(status)}"><b>${status}</b><em>${statusCounts[status] || 0}</em></span>`).join("")}
+    </div>
+    <div class="project-overview-grid">
+      <section><h3>Backlog</h3>${list(overview.backlog, "No backlog items exposed by this project.")}</section>
+      <section><h3>Evidence</h3>${list(overview.evidence, "No evidence exposed by this project.")}</section>
+      <section><h3>Artifacts</h3>${list(overview.artifacts, "No artifacts exposed by this project.")}</section>
+      <section><h3>Next actions</h3>${list(overview.nextActions, "No next actions exposed by this project.")}</section>
+    </div>
   </section>`;
 }
 
@@ -584,7 +663,7 @@ function projectsView() {
             </div>`;
 
     const nextProjStatus = String(selected.status || "").toLowerCase() === "archived" ? "active" : "archived";
-    tasksColHtml = `<div class="pt-tasks-header">
+    tasksColHtml = `${renderProjectOverviewSection(st, selected)}<div class="pt-tasks-header">
         <div>
           <div class="title">
             <h2>${esc(selected.name)}</h2>
@@ -680,8 +759,9 @@ async function handleProjectsAction(el) {
     st.selectedProjectId = pid;
     st.createTaskError = null;
     st.tasksError = null;
+    st.projectOverviewError = null;
     render();
-    await loadProjectTasks(pid);
+    await Promise.all([loadProjectTasks(pid), loadProjectOverview(pid)]);
     return true;
   }
 
@@ -719,6 +799,11 @@ async function handleProjectsAction(el) {
       if (!st.tasksError) {
         window.fowFeedback?.toast?.({ variant: "ok", message: "已刷新当前项目的任务列表。" });
       }
+      return true;
+
+    case "refresh-project-overview":
+      syncDraftsFromDom();
+      await loadProjectOverview(st.selectedProjectId);
       return true;
 
     case "refresh-pending-migrations":
@@ -894,6 +979,7 @@ async function handleProjectsAction(el) {
 window.projectsView = projectsView;
 window.loadProjectsData = loadProjectsData;
 window.loadProjectTasks = loadProjectTasks;
+window.loadProjectOverview = loadProjectOverview;
 window.loadPendingMigrations = loadPendingMigrations;
 window.handleProjectsAction = handleProjectsAction;
 window.isPendingParentItem = isPendingParentItem;
