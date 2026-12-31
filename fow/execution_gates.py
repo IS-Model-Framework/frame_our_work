@@ -62,6 +62,10 @@ class RollbackPlan:
     def to_dict(self) -> dict[str, str]:
         return {"action": self.action, "checkpoint": self.checkpoint, "digest": self.digest}
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "RollbackPlan":
+        return cls(action=data["action"], checkpoint=data["checkpoint"])
+
 
 @dataclass(frozen=True)
 class Approval:
@@ -99,6 +103,18 @@ class Approval:
             "approvedAt": self.approved_at,
         }
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "Approval":
+        return cls(
+            scope=data["scope"],
+            actor=data["actor"],
+            authority=data["authority"],
+            evidence_digest=data["evidenceDigest"],
+            environment_digest=data["environmentDigest"],
+            rollback_digest=data["rollbackDigest"],
+            approved_at=data.get("approvedAt", utc_now()),
+        )
+
 
 @dataclass(frozen=True)
 class GateAudit:
@@ -126,6 +142,21 @@ class GateAudit:
             "detailDigest": self.detail_digest,
             "createdAt": self.created_at,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "GateAudit":
+        return cls(
+            sequence=int(data["sequence"]),
+            action=data["action"],
+            from_stage=data.get("fromStage"),
+            to_stage=data["toStage"],
+            actor=data["actor"],
+            authority=data["authority"],
+            evidence_digest=data.get("evidenceDigest"),
+            environment_digest=data.get("environmentDigest"),
+            detail_digest=data["detailDigest"],
+            created_at=data.get("createdAt", utc_now()),
+        )
 
 
 @dataclass(frozen=True)
@@ -158,6 +189,27 @@ class GateState:
             "resultDigest": self.result_digest,
             "audit": [entry.to_dict() for entry in self.audit],
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "GateState":
+        stage = data.get("stage")
+        raw_approvals = data.get("approvals") or []
+        approvals = tuple(Approval.from_dict(item) for item in raw_approvals)
+        latest = data.get("approval")
+        return cls(
+            run_id=data["runId"],
+            stage=GateStage(stage) if stage else None,
+            evidence_digest=data.get("evidenceDigest"),
+            evidence_id=data.get("evidenceId"),
+            environment_digest=data.get("environmentDigest"),
+            suggestion_digest=data.get("suggestionDigest"),
+            approval=Approval.from_dict(latest) if latest else (approvals[-1] if approvals else None),
+            approvals=approvals,
+            rollback=RollbackPlan.from_dict(data["rollback"]) if data.get("rollback") else None,
+            blocked_reason=data.get("blockedReason"),
+            result_digest=data.get("resultDigest"),
+            audit=tuple(GateAudit.from_dict(item) for item in data.get("audit", ())),
+        )
 
 
 class ExecutionGate:

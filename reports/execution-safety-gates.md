@@ -3,18 +3,20 @@
 ## Change surface
 
 - `fow/execution_gates.py` adds the bounded policy object and immutable state records.
+- `fow/api/http.py` persists gate snapshots as work evidence and exposes `GET /api/v2/works/{id}/execution-gate` plus scoped transition POSTs under `/execution-gate/{observe,suggest,approve,dispatch-local,dispatch-remote,release,block}`.
 - `tests/test_execution_gates.py` covers transitions, authority, evidence binding, audit entries, rollback, and blocked-work recovery.
+- `tests/test_execution_gate_api.py` covers persistence across API restart and the no-side-effect remote/release authorization path.
 
 ## Implementation
 
 The allowed path is `observe -> suggest -> dispatch-local -> dispatch-remote -> release`.
-Observation and suggestion only compute digests and append audit records. Each mutating step requires an explicit scoped approval, matching evidence and environment digests, and a rollback plan. Remote dispatch and release are authorization-only transitions with `started: false`; no remote job or release adapter is invoked by this change.
+Observation and suggestion only compute digests and append audit records. Each mutating step requires an explicit scoped approval, matching evidence and environment digests, and a rollback plan. Gate snapshots are written as untrusted `execution_gate` evidence in the existing work ledger, so restart/reconcile reads the latest state from SQLite. Remote dispatch and release are authorization-only transitions with `started: false`; no remote job or release adapter is invoked by this change.
 
 Local execution receives an explicit callback. A failed callback invokes the rollback callback, records the failure, and moves the work to `blocked`. A blocked work item cannot be silently retried: it must produce new observation evidence from a different environment digest before entering the gate again.
 
 ## Verification
 
-Focused tests: `python -m pytest tests/test_execution_gates.py -q`.
+Focused tests: `python -m pytest tests/test_execution_gates.py tests/test_execution_gate_api.py -q`.
 
 Relevant existing orchestration tests remain the next regression surface: `python -m pytest tests/test_orchestration.py tests/test_runtime_orchestration.py -q`.
 

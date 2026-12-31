@@ -16,6 +16,7 @@ from .. import bots, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
+from ..execution_gates import ExecutionGate, GateState, RollbackPlan
 from ..executor import LocalExecutor
 from ..memory_refresh import (
     DEFAULT_TICK_INTERVAL_SECONDS,
@@ -66,6 +67,7 @@ class FowApi:
         actor="local-user",
         *,
         memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
+        authority: str = "operator",
     ):
         self.store = store
         self.runtime = runtime or FowRuntime(store)
@@ -74,6 +76,7 @@ class FowApi:
         self.team_id = team_id
         self.model = model
         self.actor = actor
+        self.authority = authority
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
@@ -113,6 +116,82 @@ class FowApi:
                 lock=self.store._lock if self.store.path == ":memory:" else None,
             )
         return self._memory_refresh_runtime
+
+    def _execution_gate(self, work):
+        records = [item for item in work.get("evidence", ()) if item["kind"] == "execution_gate"]
+        if not records:
+            return ExecutionGate(work["work_id"])
+        return ExecutionGate(work["work_id"], state=GateState.from_dict(records[-1]["payload"]))
+
+    def _save_execution_gate(self, gate):
+        with self.store.write():
+            self.store.add_evidence(
+                gate.run_id,
+                "execution_gate",
+                gate.state.to_dict(),
+                trusted=False,
+            )
+            return self.store.get_work(gate.run_id)
+
+    def _execution_gate_action(self, work, action, data):
+        gate = self._execution_gate(work)
+        fields = {
+            "observe": {"evidence", "evidenceId", "environmentDigest"},
+            "suggest": {"suggestion"},
+            "approve": {"scope", "rollback"},
+            "dispatch-local": {"environmentDigest"},
+            "dispatch-remote": {"environmentDigest"},
+            "release": {"environmentDigest"},
+            "block": {"reason"},
+        }
+        if action not in fields:
+            raise StoreError("unknown execution gate action")
+        if set(data) - fields[action]:
+            raise ValueError("execution gate request contains unsupported fields")
+        if action == "observe":
+            gate.observe(
+                data["evidence"],
+                evidence_id=data["evidenceId"],
+                environment_digest=data["environmentDigest"],
+                actor=self.actor,
+                authority=self.authority,
+            )
+        elif action == "suggest":
+            gate.suggest(data["suggestion"], actor=self.actor, authority=self.authority)
+        elif action == "approve":
+            rollback = data.get("rollback")
+            if not isinstance(rollback, dict) or set(rollback) != {"action", "checkpoint"}:
+                raise ValueError("rollback must contain action and checkpoint")
+            gate.approve(
+                data["scope"],
+                actor=self.actor,
+                authority=self.authority,
+                rollback=RollbackPlan.from_dict(rollback),
+            )
+        elif action == "dispatch-local":
+            gate.dispatch_local(
+                environment_digest=data["environmentDigest"],
+                actor=self.actor,
+                authority=self.authority,
+                execute=lambda: {"authorized": True},
+                rollback=lambda _: None,
+            )
+        elif action == "dispatch-remote":
+            gate.authorize_remote(
+                environment_digest=data["environmentDigest"],
+                actor=self.actor,
+                authority=self.authority,
+            )
+        elif action == "release":
+            gate.authorize_release(
+                environment_digest=data["environmentDigest"],
+                actor=self.actor,
+                authority=self.authority,
+            )
+        else:
+            gate.block(data["reason"], actor=self.actor, authority=self.authority)
+        updated = self._save_execution_gate(gate)
+        return 200, {"work": updated, "gate": gate.state.to_dict()}
 
     def dispatch(self, method, path, body):
         parsed = urlparse(path)
@@ -567,6 +646,10 @@ class FowApi:
             if method == "GET" and route[2:] == ["progress"]:
                 return 200, {"work": work, "runningId": self.executor.active}
         action = "/".join(route[2:])
+        if method == "GET" and action == "execution-gate":
+            return 200, {"gate": self._execution_gate(work).state.to_dict()}
+        if method == "POST" and action.startswith("execution-gate/"):
+            return self._execution_gate_action(work, action.removeprefix("execution-gate/"), data)
         if method == "GET" and not action:
             return 200, work
         if proton.is_work(work) and action not in {"manifest", "contract/freeze"}:
