@@ -1,0 +1,54 @@
+{
+  "schema": "fow.consumer.receipt.v1",
+  "contract": {
+    "schema": "fow.consumer.workflow.v1",
+    "contractVersion": 1,
+    "workId": "work-placeholder",
+    "repositoryBindingId": "repo_lloscope",
+    "baseRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "executionProfileId": "lloscope-offline-v1",
+    "environment": {
+      "workerClass": "unprivileged-linux-x86_64",
+      "transport": "mtls",
+      "queue": "async",
+      "network": "denied",
+      "toolchain": {
+        "python": "3.11",
+        "jax": "0.8.1",
+        "jaxlib": "0.8.1",
+        "libtpu": "0.0.30",
+        "topology": "v6e:1x1"
+      },
+      "lowering": {
+        "backend": "libtpu",
+        "freshProcess": true,
+        "sameLoweredObject": true,
+        "sequence": ["jax.jit(fn).trace", "traced.lower", "lowered.compile"]
+      }
+    },
+    "nodes": [
+      {"nodeId": "capture", "kind": "compile-and-capture", "dependsOn": []},
+      {"nodeId": "offline-regression", "kind": "pytest-junit-regression", "dependsOn": ["capture"]}
+    ],
+    "invariants": {"remoteExecutionClaim": false, "hardwareResultClaim": false}
+  },
+  "receipt": {
+    "receiptId": "receipt-lloscope-local-1",
+    "runId": "run-placeholder",
+    "status": "blocked",
+    "blockedReason": {
+      "code": "target_runtime_unavailable",
+      "message": "The requested Linux/libtpu target is unavailable on this worker."
+    }
+  },
+  "manifest": {
+    "schema": "lloscope.manifest.v1",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "artifactIndex": [
+    {"artifactId": "lloscope-manifest", "name": "manifest.json", "uri": "local://manifest.json", "shared": false},
+    {"artifactId": "lloscope-report", "name": "report.xml", "uri": "local://report.xml", "contentType": "application/xml", "shared": false}
+  ],
+  "logs": ["target runtime unavailable; no target execution was attempted"],
+  "nextAction": "retry on a registered Linux/libtpu worker"
+}
