@@ -45,10 +45,22 @@ Using the same local server, in-memory database, Edge headless browser, and requ
 
 This is a 29.8% reduction in measured first render. The fixed request list contains no `/bots`, `/bots/activity`, or `/runs/compare`; entering Bot or Monitor still triggers the existing on-demand loaders.
 
+### Runtime request-order evidence
+
+The Playwright request listener in `tests/test_startup_latency.py` recorded these paths from the fixed runtime:
+
+```text
+startup_api_paths=['/api/v2/server/config', '/api/v2/server/session', '/api/v2/health', '/api/v2/models', '/api/v2/flex', '/api/v2/templates', '/api/v2/overview', '/api/v2/app/update']
+bots_view_api_paths=['/api/v2/bots', '/api/v2/bots/activity']
+monitor_view_api_paths=['/api/v2/runs/compare', '/api/v2/bots', '/api/v2/bots/activity', '/api/v2/bots', '/api/v2/bots/activity']
+```
+
+The first rendered page has no Bot or compare requests. Opening Bot requests its two Bot endpoints, and opening Monitor requests compare plus the existing Bot loaders; the repeated Bot pair reflects the current Monitor navigation path and is outside this minimum startup fix.
+
 Tests:
 
 - `python -m pytest tests/test_startup_latency.py -q`: 1 passed.
-- `python -m pytest tests/test_ui_redesign_v2.py -q`: 6 passed.
+- `python -m pytest tests/test_ui_redesign_v2.py -q`: 5 passed.
 - `python -m pytest tests/test_memory_refresh_ui.py -q`: 3 passed, including Playwright UI coverage.
 - Combined focused run: 9 passed in 38.23 s.
 - `ruff check tests/test_startup_latency.py`: passed.
