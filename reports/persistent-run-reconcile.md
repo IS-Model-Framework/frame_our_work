@@ -5,7 +5,7 @@
 - `fow/store.py`: adds `persistent_runs`, `persistent_run_tasks`, `persistent_run_events`, and `persistent_run_checkpoints`; exposes create/read/list, event append, heartbeat, checkpoint, and reconcile APIs.
 - `fow/persistent_run.py`: adds `PersistentRunController` for create, worker-finished, heartbeat, review-checkpoint, and reconcile commands.
 - `fow/runtime.py` and `fow/__init__.py`: expose the controller through the runtime and package surface.
-- `fow/api/http.py`: adds `/api/v2/persistent-runs` plus `/api/v2/runs/prun_...` aliases for read, events, heartbeat, review checkpoint, and reconcile.
+- `fow/api/http.py`: adds `/api/v2/persistent-runs` plus `/api/v2/runs/prun_...` aliases for read, events, heartbeat, review checkpoint, reconcile, and gate observe/suggest/approve.
 - `tests/test_persistent_run.py`: covers durable replay, blocked-task isolation, review checkpoint idempotency, heartbeat visibility, and API routing.
 
 ## Design
@@ -31,3 +31,7 @@ No remote dispatch, release, or self-modifying loop is introduced by this change
 `PersistentRunController.observe()` persists an `observe` gate transition with evidence and environment digests. `suggest()` requires the current observation and persists the suggestion digest; `approve(scope="local")` records the scoped rollback plan and matching evidence. `dispatch_local()` invokes the caller-provided local adapter only after the matching approval, environment, actor, authority, and rollback checks pass; a failed adapter invokes rollback and leaves the gate blocked. Repeating a gate command with the same event ID returns the persisted state without executing the transition again.
 
 `authorize_remote()` and `authorize_release()` are disabled by default at this boundary. Each attempt appends an auditable disabled event and raises `GateError`; no remote job or release adapter is called. The underlying `ExecutionGate` contract remains available for a later explicitly configured adapter, but this Persistent Run product path does not enable either transition.
+
+## Artifact and delivery status
+
+No remote jobs, remote dispatches, releases, or external artifacts were started. Branch `qihang/persistent-run-reconcile` is pushed at the latest local head; the stacked PR is open against the standalone execution-gates PR. Focused checks are reported by the coordinator; GitHub checks remain separate from this local regression.

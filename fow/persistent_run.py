@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Callable
 
 from .domain import digest_json
-from .execution_gates import ExecutionGate, GateError, RollbackPlan
+from .execution_gates import ExecutionGate, GateError, GateState, RollbackPlan
 from .store import FowStore
 
 
@@ -91,7 +91,7 @@ class PersistentRunController:
 
     def _gate(self, run_id: str, team_id: str | None = None) -> ExecutionGate:
         data = self.store.get_persistent_run(run_id, team_id).get("gate") or {}
-        return ExecutionGate.from_dict(data) if data else ExecutionGate(run_id)
+        return ExecutionGate(run_id, state=GateState.from_dict(data)) if data else ExecutionGate(run_id)
 
     def _gate_event_exists(self, run_id: str, event_id: str, team_id: str | None) -> bool:
         return any(item["eventId"] == event_id for item in self.store.get_persistent_run_events(run_id, team_id))
