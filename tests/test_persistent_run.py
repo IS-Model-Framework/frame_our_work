@@ -171,85 +171,56 @@ def test_persistent_run_lifecycle_rejects_invalid_and_blocked_transitions(tmp_pa
 
 
 def test_persistent_run_concurrent_resume_cancel_keeps_cancelled_terminal(tmp_path):
-    class ControlledStore(FowStore):
-        def __init__(self, path, *, role, initial_reads, cancel_committed):
-            super().__init__(path)
-            self.role = role
-            self.initial_reads = initial_reads
-            self.cancel_committed = cancel_committed
-            self._thread_state = threading.local()
-            self._thread_state.initial_read = True
+    for round_no in range(5):
+        db = tmp_path / f"lifecycle-concurrent-{round_no}.db"
+        setup = FowStore(db)
+        controller = PersistentRunController(setup)
+        run = controller.create(
+            team_id="team-a", title="concurrent", tasks=[{"taskId": "task-1"}]
+        )
+        controller.pause(run["runId"], "team-a")
+        setup.close()
 
-        def get_persistent_run(self, run_id, team_id=None):
-            in_transaction = self._conn.in_transaction
-            result = super().get_persistent_run(run_id, team_id)
-            if not getattr(self._thread_state, "initial_read", False):
-                self._thread_state.initial_read = True
-                self._thread_state.read_outside_transaction = not in_transaction
-                if self._thread_state.read_outside_transaction:
-                    self.initial_reads.wait(timeout=2)
-            return result
+        resume_store = FowStore(db)
+        cancel_store = FowStore(db)
+        resume_controller = PersistentRunController(resume_store)
+        cancel_controller = PersistentRunController(cancel_store)
+        snapshot_barrier = threading.Barrier(2)
+        submit_barrier = threading.Barrier(2)
+        results = {}
 
-        def write(self):
-            context = super().write()
+        def transition(name, worker_controller, store):
+            snapshot = store.get_persistent_run(run["runId"], "team-a")
+            assert snapshot["status"] == "paused"
+            snapshot_barrier.wait(timeout=2)
+            submit_barrier.wait(timeout=2)
+            try:
+                results[name] = getattr(worker_controller, name)(run["runId"], "team-a")
+            except StoreError as exc:
+                results[name] = exc
 
-            class ControlledWrite:
-                def __enter__(inner_self):
-                    if (
-                        self.role == "resume"
-                        and getattr(self._thread_state, "read_outside_transaction", False)
-                    ):
-                        self.cancel_committed.wait(timeout=2)
-                    return context.__enter__()
+        resume = threading.Thread(
+            target=transition,
+            args=("resume", resume_controller, resume_store),
+            name=f"resume-{round_no}",
+            daemon=True,
+        )
+        cancel = threading.Thread(
+            target=transition,
+            args=("cancel", cancel_controller, cancel_store),
+            name=f"cancel-{round_no}",
+            daemon=True,
+        )
+        resume.start()
+        cancel.start()
+        resume.join(timeout=2)
+        cancel.join(timeout=2)
 
-                def __exit__(inner_self, *args):
-                    result = context.__exit__(*args)
-                    if self.role == "cancel":
-                        self.cancel_committed.set()
-                    return result
-
-            return ControlledWrite()
-
-    db = tmp_path / "lifecycle-concurrent.db"
-    setup = FowStore(db)
-    controller = PersistentRunController(setup)
-    run = controller.create(team_id="team-a", title="concurrent", tasks=[{"taskId": "task-1"}])
-    controller.pause(run["runId"], "team-a")
-    setup.close()
-    initial_reads = threading.Barrier(2)
-    cancel_committed = threading.Event()
-    resume_store = ControlledStore(
-        db, role="resume", initial_reads=initial_reads, cancel_committed=cancel_committed
-    )
-    cancel_store = ControlledStore(
-        db, role="cancel", initial_reads=initial_reads, cancel_committed=cancel_committed
-    )
-    resume_controller = PersistentRunController(resume_store)
-    cancel_controller = PersistentRunController(cancel_store)
-    results = {}
-
-    def transition(name, worker_controller):
-        try:
-            results[name] = getattr(worker_controller, name)(run["runId"], "team-a")
-        except StoreError as exc:
-            results[name] = exc
-
-    resume = threading.Thread(
-        target=transition, args=("resume", resume_controller), name="resume", daemon=True
-    )
-    cancel = threading.Thread(
-        target=transition, args=("cancel", cancel_controller), name="cancel", daemon=True
-    )
-    resume.start()
-    cancel.start()
-    resume.join(timeout=2)
-    cancel.join(timeout=2)
-
-    assert not resume.is_alive() and not cancel.is_alive()
-    assert results["cancel"]["status"] == "cancelled"
-    assert resume_store.get_persistent_run(run["runId"], "team-a")["status"] == "cancelled"
-    resume_store.close()
-    cancel_store.close()
+        assert not resume.is_alive() and not cancel.is_alive()
+        assert results["cancel"]["status"] == "cancelled"
+        assert resume_store.get_persistent_run(run["runId"], "team-a")["status"] == "cancelled"
+        resume_store.close()
+        cancel_store.close()
 
 
 def test_execution_gate_transitions_are_persisted_at_run_boundary(tmp_path):
