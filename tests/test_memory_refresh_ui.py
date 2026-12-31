@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from web_test_support import wait_for_local_server
 
 from fow import FowStore
 from fow.api.http import serve
@@ -54,6 +55,7 @@ def live_server(tmp_path, monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        wait_for_local_server(server, thread=thread, name="memory refresh UI live server")
         yield server
     finally:
         server.shutdown()

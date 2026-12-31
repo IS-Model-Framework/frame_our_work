@@ -21,10 +21,10 @@ import base64
 import json
 import os
 import threading
-import time
 from pathlib import Path
 
 import pytest
+from web_test_support import wait_for_local_server
 
 from fow import FowStore
 from fow.api.http import serve
@@ -81,6 +81,7 @@ def live_server(tmp_path, monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        wait_for_local_server(server, thread=thread, name="Wave 1 UI live server")
         yield server
     finally:
         server.shutdown()
@@ -833,8 +834,14 @@ def test_wave1_artifact_content_download_security_and_retention_preview(live_ser
             page.route("**/api/v2/runs/*/artifacts/*/content", handle_content)
             page.route("**/api/v2/teams/*/artifacts/retention-preview", handle_retention)
 
-            page.goto(base + "/")
-            page.locator('nav [data-view="monitor"]').click()
+            with page.expect_response(lambda response: response.url.endswith("/api/v2/overview")):
+                page.goto(base + "/")
+            page.locator("#local b").wait_for()
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/v2/teams/team-alpha/artifacts/retention-preview")
+                and response.status == 200
+            ):
+                page.locator('nav [data-view="monitor"]').click()
             page.locator("#monitor-artifacts-index").wait_for()
 
             # (e-1) Read-only retention preview renders cleanly when 200 OK (and has NO delete button)
@@ -847,7 +854,10 @@ def test_wave1_artifact_content_download_security_and_retention_preview(live_ser
             assert ret_card.locator("button").count() == 0
 
             # (a) Authenticated /content download decodes base64 to exact bytes and shows success Toast
-            with page.expect_download() as dl_info:
+            with page.expect_download() as dl_info, page.expect_response(
+                lambda response: response.url.endswith(f"/api/v2/runs/{wid}/artifacts/art-ok-bin/content")
+                and response.status == 200
+            ):
                 page.locator('[data-artifact-index-row="art-ok-bin"] [data-artifact-download]').click()
             dl = dl_info.value
             assert dl.suggested_filename == "metrics-report.bin"
@@ -861,7 +871,11 @@ def test_wave1_artifact_content_download_security_and_retention_preview(live_ser
             ok_toast.locator(".fow-toast-close").click()
 
             # (b) 403 permission denied on /content shows Hub 403 error Toast and NEVER shows "已下载"
-            page.locator('[data-artifact-index-row="art-forbidden"] [data-artifact-download]').click()
+            with page.expect_response(
+                lambda response: response.url.endswith(f"/api/v2/runs/{wid}/artifacts/art-forbidden/content")
+                and response.status == 403
+            ):
+                page.locator('[data-artifact-index-row="art-forbidden"] [data-artifact-download]').click()
             err_toast = page.locator('.fow-toast[data-toast-variant="err"]').last
             err_toast.wait_for(state="visible")
             err_text = err_toast.inner_text()
@@ -875,7 +889,10 @@ def test_wave1_artifact_content_download_security_and_retention_preview(live_ser
             assert html_row.locator("[data-active-content-warning]").is_visible()
             assert "主动内容不内联执行，仅支持下载" in html_row.inner_text()
             assert html_row.locator("[data-artifact-pick]").count() == 0
-            with page.expect_download() as html_dl_info:
+            with page.expect_download() as html_dl_info, page.expect_response(
+                lambda response: response.url.endswith(f"/api/v2/runs/{wid}/artifacts/art-active-html/content")
+                and response.status == 200
+            ):
                 html_row.locator("[data-artifact-download]").click()
             html_saved = tmp_path / "unsafe.html"
             html_dl_info.value.save_as(str(html_saved))

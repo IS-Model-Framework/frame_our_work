@@ -1,4 +1,9 @@
+import socket
 from pathlib import Path
+from threading import Thread
+
+import pytest
+from web_test_support import wait_for_local_server
 
 WEB = Path(__file__).parents[1] / "fow" / "web"
 
@@ -27,3 +32,17 @@ def test_legacy_graph_defaults_keep_workspace_renderable():
     assert "(s.children || []).map((n) => n.name)" in workspace
     assert "const stages = g.stages || (g.nodes || []).map(" in workspace
     assert "const lines = (g.edges || [])" in workspace
+
+
+def test_local_server_startup_failure_includes_diagnostics():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+
+    with pytest.raises(RuntimeError, match=r"diagnostic live server.*alive=False"):
+        wait_for_local_server(
+            type("Server", (), {"server_port": port})(),
+            thread=Thread(),
+            name="diagnostic live server",
+            timeout=0.01,
+        )
