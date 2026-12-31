@@ -998,7 +998,9 @@ async function loadSkyDashboard(target = null) {
   const previous = ui.skyDashboard;
   clearSkyDashboard();
   if (!skyPanelActive()) return;
-  if (!ui.serverSession?.configured) return blockSkyDashboard("server_only", "sky_pilot_unconfigured");
+  if (!ui.serverSession?.configured && ui.serverSession?.login_mode !== "local") {
+    return blockSkyDashboard("server_only", "sky_pilot_unconfigured");
+  }
   const principal = skyPrincipal();
   if (!ui.serverSession?.authenticated || !principal || ui.busyScopes.has("signout")) {
     return blockSkyDashboard("login", "fow_session_required");

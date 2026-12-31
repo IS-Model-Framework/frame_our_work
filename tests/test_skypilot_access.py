@@ -1,4 +1,27 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+
+from fow.api.http import serve
+from fow.client_config import FowClientConfig
 from fow.skypilot_access import dev_dashboard_response, local_dashboard_config
+from fow.store import FowStore
+
+
+def _request(server, path, token=None):
+    headers = {"Origin": f"http://127.0.0.1:{server.server_port}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{server.server_port}{path}", method="GET", headers=headers
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=2)
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        return response.status, json.loads(response.read())
 
 
 def test_dev_session_with_local_target_is_allowed(monkeypatch):
@@ -42,3 +65,31 @@ def test_unreachable_local_target_is_blocked_without_claiming_success(monkeypatc
         "reason": "unavailable",
         "blockedReason": "sky_pilot_target_unreachable",
     }
+
+
+def test_local_route_passes_bearer_token_to_dev_session_adapter(tmp_path, monkeypatch):
+    monkeypatch.setenv("FOW_SKYPILOT_LOCAL_URL", "https://sky.example.test/tpu")
+    store = FowStore(tmp_path / "work.db")
+    sessions = {"dev-token": {"member": "dev"}}
+    server = serve(
+        store,
+        port=0,
+        client_config=FowClientConfig("local", "https://team.invalid", None),
+        config_path=tmp_path / "client_config.json",
+        dev_sessions=sessions,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert _request(server, "/api/v2/skypilot/dashboard", "dev-token") == (
+            200,
+            {"configured": True, "url": "https://sky.example.test/tpu"},
+        )
+        status, payload = _request(server, "/api/v2/skypilot/dashboard", "wrong-token")
+        assert status == 401
+        assert payload["blockedReason"] == "fow_session_required"
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.executor.close()
+        store.close()

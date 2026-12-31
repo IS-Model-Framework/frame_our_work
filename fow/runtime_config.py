@@ -10,16 +10,28 @@ from .skypilot_access import dev_dashboard_response
 class DesktopRuntime:
     """Switch the local and DingTalk-backed desktop APIs without restarting."""
 
-    def __init__(self, legacy, config: FowClientConfig, factory, config_file=None):
+    def __init__(self, legacy, config: FowClientConfig, factory, config_file=None, dev_sessions=None):
         self.legacy = legacy
         self.factory = factory
         self.config_file = config_file or config_path()
+        self._dev_sessions_provided = dev_sessions is not None
+        self._dev_sessions = dev_sessions if dev_sessions is not None else {}
         self.team = None
         self.local_api = None
         self.local_refresh = None
         self._refresh_factory = None
         self.config = config
         self._apply(config)
+
+    @property
+    def dev_sessions(self):
+        local_sessions = getattr(self.local_api, "dev_sessions", None)
+        return local_sessions if local_sessions is not None else self._dev_sessions
+
+    @dev_sessions.setter
+    def dev_sessions(self, sessions):
+        self._dev_sessions_provided = True
+        self._dev_sessions = sessions
 
     @property
     def session(self):
@@ -39,6 +51,8 @@ class DesktopRuntime:
         self.local_api = None
         if config.login_mode == "local":
             self.local_api = self.factory(self.legacy, "local-user")
+            if not self._dev_sessions_provided and hasattr(self.local_api, "dev_sessions"):
+                self._dev_sessions = self.local_api.dev_sessions
             self.executor = self.local_api.executor
             if self._refresh_factory:
                 self.local_refresh = self._refresh_factory(self.local_api)
@@ -87,7 +101,7 @@ class DesktopRuntime:
                 except (OSError, ValueError) as exc:
                     return 400, {"error": str(exc)}
         if self.config.login_mode == "local" and route == "/api/v2/skypilot/dashboard":
-            return dev_dashboard_response(token, getattr(self, "dev_sessions", {}))
+            return dev_dashboard_response(token, self.dev_sessions)
         active = self.team or self.local_api
         status, payload = active.dispatch(method, path, body)
         if route == "/api/v2/server/session":

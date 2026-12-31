@@ -3792,6 +3792,7 @@ def serve(
     memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
     client_config=None,
     config_path=None,
+    dev_sessions=None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("local experiments require 127.0.0.1")
@@ -3803,6 +3804,7 @@ def serve(
             client_config,
             lambda db, actor: FowApi(db, model=model, actor=actor),
             config_file=config_path,
+            dev_sessions=dev_sessions,
         )
     elif remote:
         from ..remote import DesktopTeam

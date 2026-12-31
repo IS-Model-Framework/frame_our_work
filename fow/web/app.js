@@ -237,10 +237,9 @@ function rowsFor(w) {
 }
 
 async function api(path, body) {
-  const opts =
-    body === undefined
-      ? {}
-      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+  if (ui.authToken) headers.Authorization = `Bearer ${ui.authToken}`;
+  const opts = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   let response;
   try {
     response = await fetch((ui.devMode ? "/api/dev" : "/api/v2") + path, opts);
