@@ -189,9 +189,7 @@ def _auth_environment(cfg):
 
 
 def _mock_auth_requested(cfg):
-    return _enabled(cfg.get("FOW_MOCK_AUTH_ENABLED")) or str(
-        cfg.get("FOW_AUTH_PROVIDER", "")
-    ).strip().lower() == "mock"
+    return _enabled(cfg.get("FOW_MOCK_AUTH_ENABLED"))
 
 
 class AuthProvider:
@@ -214,6 +212,9 @@ class AuthProvider:
 
     def principal(self, token):
         raise NotImplementedError
+
+    def team_members(self, team_id):
+        return ()
 
 
 class DingTalkAuthProvider(AuthProvider):
@@ -366,6 +367,9 @@ class MockAuthProvider(AuthProvider):
         if subject != self.subject:
             raise Problem(401, "mock session subject is invalid")
         return self._principal(subject)
+
+    def team_members(self, team_id):
+        return (self._principal(),) if team_id == self.team_id else ()
 
     def start(self):
         state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -917,7 +921,7 @@ class Hub:
             raise ValueError("editors must not contain duplicates")
 
     def _team_member_ids(self, team):
-        return {
+        result = {
             key(self.corp + "\0" + uid)
             for uid, entry in self.members.items()
             if entry.get("corpId") == self.corp
@@ -925,6 +929,8 @@ class Hub:
             and entry.get("handle")
             and entry.get("role") in ("reader", "author", "publisher")
         }
+        result.update(member["member"] for member in self.auth_provider.team_members(team))
+        return result
 
     def _bot_editors(self, row):
         try:
@@ -1496,6 +1502,14 @@ class Hub:
         for uid, entry in self.members.items():
             if entry.get("teamId", entry.get("team")) == p["teamId"] and entry.get("corpId") == self.corp:
                 members.append({"memberId": key(self.corp + "\0" + uid), "handle": entry.get("handle"), "role": entry.get("role")})
+        members.extend(
+            {
+                "memberId": member["member"],
+                "handle": member["handle"],
+                "role": member["role"],
+            }
+            for member in self.auth_provider.team_members(p["teamId"])
+        )
         return {**team, "members": members}
 
     @staticmethod

@@ -28,6 +28,19 @@ def test_mock_auth_is_dev_test_only_and_needs_no_dingtalk_inputs(tmp_path):
     finally:
         hub.db.close()
 
+
+def test_mock_auth_is_not_selected_by_provider_name_without_explicit_enable(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {"FOW_ENV": "test", "FOW_AUTH_PROVIDER": "mock"},
+        {},
+    )
+    try:
+        assert hub.auth_provider.name == "dingtalk"
+        assert not hub.ready()
+    finally:
+        hub.db.close()
+
 @pytest.mark.parametrize("environment", ["production", "staging", ""])
 def test_mock_auth_cannot_be_enabled_outside_dev_or_test(tmp_path, environment):
     with pytest.raises(ValueError, match="FOW_ENV"):
@@ -73,6 +86,9 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
         token = session["token"]
         status, principal = request("/api/v1/session", token=token)
         assert status == 200 and principal["role"] == "author"
+        status, team = request("/api/v2/teams/mock-team", token=token)
+        assert status == 200 and team["members"][0]["memberId"] == principal["member"]
+        assert principal["member"] in hub._team_member_ids("mock-team")
         status, _ = request("/api/v1/auth/logout", "POST", {}, token)
         assert status == 200
         status, _ = request("/api/v1/session", token=token)
