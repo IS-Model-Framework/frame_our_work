@@ -21,6 +21,26 @@ LOCAL = [
     ("archive", "确认归档", "人工确认配置"),
 ]
 
+_SKILL_PROTECTED_FIELDS = frozenset(
+    {
+        "id",
+        "version",
+        "kind",
+        "retired",
+        "workId",
+        "work_id",
+        "scope",
+        "profile",
+        "revision",
+        "proof",
+        "verified",
+        "createdAt",
+        "created_at",
+        "filename",
+        "skill",
+    }
+)
+
 
 def _local_graph():
     stages = []
@@ -164,23 +184,24 @@ def library(store, team, hot_load=None):
         payload = record["payload"]
         if not isinstance(payload, dict):
             raise StoreError("active skill hot-load must be an object")
-        asset_id = str(payload.get("id") or record["resourceId"].removeprefix("skill:")).strip()
+        asset_id = record["resourceId"].removeprefix("skill:").strip()
         if not asset_id:
             raise StoreError("active skill hot-load is missing an id")
+        overlay = {key: value for key, value in payload.items() if key not in _SKILL_PROTECTED_FIELDS}
         current = by_id.get(asset_id)
         if current is not None:
-            current.update(payload)
+            current.update(overlay)
             current["retired"] = False
             continue
         item = {
             "id": asset_id,
-            "version": payload.get("version", 1),
+            "version": int(record["version"]) if str(record["version"]).isdigit() else 1,
             "kind": "skill",
             "title": str(payload.get("title") or asset_id),
             "module": str(payload.get("module") or "hot-load"),
             "text": str(payload.get("text") or ""),
             "retired": False,
-            **payload,
+            **overlay,
         }
         assets.insert(0, item)
         by_id[asset_id] = item
@@ -313,6 +334,7 @@ def bind(
         contract.workload.get("tests"),
         choices,
         stage_versions=stage_versions,
+        hot_load=hot_load,
     )
     budget = {**contract.budget, "graph": graph}
     if advisors:

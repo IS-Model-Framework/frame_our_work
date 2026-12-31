@@ -456,24 +456,25 @@ class HotLoadRegistry:
             return self._activate_locked(item, action="rollback")
 
     def active(self, resource_id: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
-        query = "SELECT * FROM hot_load_active WHERE team_id=?"
-        args: list[Any] = [self.team_id]
-        if resource_id is not None:
-            query += " AND resource_id=?"
-            args.append(str(resource_id))
-        query += " ORDER BY resource_id"
-        rows = self.store._conn.execute(query, args).fetchall()
-        result = []
-        for row in rows:
-            item = self._get_version_locked(row["resource_id"], row["version_id"])
-            result.append(
-                {
-                    **item.to_dict(),
-                    "activatedBy": row["activated_by"],
-                    "activatedAt": row["activated_at"],
-                }
-            )
-        return result[0] if resource_id is not None and result else (None if resource_id else result)
+        with self.store.read():
+            query = "SELECT * FROM hot_load_active WHERE team_id=?"
+            args: list[Any] = [self.team_id]
+            if resource_id is not None:
+                query += " AND resource_id=?"
+                args.append(str(resource_id))
+            query += " ORDER BY resource_id"
+            rows = self.store._conn.execute(query, args).fetchall()
+            result = []
+            for row in rows:
+                item = self._get_version_locked(row["resource_id"], row["version_id"])
+                result.append(
+                    {
+                        **item.to_dict(),
+                        "activatedBy": row["activated_by"],
+                        "activatedAt": row["activated_at"],
+                    }
+                )
+            return result[0] if resource_id is not None and result else (None if resource_id else result)
 
     def active_payload(self, resource_id: str, *, kind: str | None = None) -> Any | None:
         """Read only the selected, checksum-validated payload for a resource."""
@@ -492,36 +493,39 @@ class HotLoadRegistry:
         return records
 
     def versions(self, resource_id: str) -> list[dict[str, Any]]:
-        rows = self.store._conn.execute(
-            "SELECT * FROM hot_load_versions WHERE team_id=? AND resource_id=? ORDER BY created_at, version_id",
-            (self.team_id, str(resource_id)),
-        ).fetchall()
-        return [self._row_to_version(row).to_dict() for row in rows]
+        with self.store.read():
+            rows = self.store._conn.execute(
+                "SELECT * FROM hot_load_versions WHERE team_id=? AND resource_id=? ORDER BY created_at, version_id",
+                (self.team_id, str(resource_id)),
+            ).fetchall()
+            return [self._row_to_version(row).to_dict() for row in rows]
 
     def proposals(self, resource_id: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM hot_load_proposals WHERE team_id=?"
-        args: list[Any] = [self.team_id]
-        if resource_id is not None:
-            query += " AND resource_id=?"
-            args.append(str(resource_id))
-        query += " ORDER BY created_at"
-        return [self._proposal_dict(row) for row in self.store._conn.execute(query, args)]
+        with self.store.read():
+            query = "SELECT * FROM hot_load_proposals WHERE team_id=?"
+            args: list[Any] = [self.team_id]
+            if resource_id is not None:
+                query += " AND resource_id=?"
+                args.append(str(resource_id))
+            query += " ORDER BY created_at"
+            return [self._proposal_dict(row) for row in self.store._conn.execute(query, args)]
 
     def audit(self, resource_id: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM audit_events WHERE aggregate_type=?"
-        args: list[Any] = ["hot_load"]
-        if resource_id is not None:
-            query += " AND aggregate_id=?"
-            args.append(f"{self.team_id}:{resource_id}")
-        query += " ORDER BY created_at, version"
-        return [
-            {
-                "eventId": row["event_id"],
-                "resourceId": row["aggregate_id"].split(":", 1)[-1],
-                "version": row["version"],
-                "eventType": row["event_type"],
-                "payload": json.loads(row["payload_json"]),
-                "createdAt": row["created_at"],
-            }
-            for row in self.store._conn.execute(query, args)
-        ]
+        with self.store.read():
+            query = "SELECT * FROM audit_events WHERE aggregate_type=?"
+            args: list[Any] = ["hot_load"]
+            if resource_id is not None:
+                query += " AND aggregate_id=?"
+                args.append(f"{self.team_id}:{resource_id}")
+            query += " ORDER BY created_at, version"
+            return [
+                {
+                    "eventId": row["event_id"],
+                    "resourceId": row["aggregate_id"].split(":", 1)[-1],
+                    "version": row["version"],
+                    "eventType": row["event_type"],
+                    "payload": json.loads(row["payload_json"]),
+                    "createdAt": row["created_at"],
+                }
+                for row in self.store._conn.execute(query, args)
+            ]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from fow import templates
@@ -133,3 +135,88 @@ def test_active_workflow_skill_config_and_policy_are_read_through_real_paths():
     )
     assert status == 200
     assert handoff["evidencePolicy"] == "approved policy"
+
+
+def test_frozen_contract_uses_active_workflow_graph():
+    store = FowStore(":memory:")
+    api = FowApi(store, actor="alice")
+    profile = api.runtime.harness.profile_id
+    base_graph = templates.template(profile)
+    hot_graph = {**base_graph, "name": "frozen hot workflow"}
+    api.hot_load.register(
+        f"workflow:{profile}",
+        "workflow",
+        "2",
+        {"profile": profile, "graph": hot_graph},
+        activate=True,
+    )
+
+    status, work = api.dispatch(
+        "POST", "/api/v2/works", {"title": "Freeze", "objective": "Freeze"}
+    )
+    assert status == 201
+    api._draft(work, {"profile": profile})
+    draft = store.get_work(work["work_id"])["draft"]
+    status, frozen = api.dispatch(
+        "POST",
+        f"/api/v2/works/{work['work_id']}/contract/freeze",
+        {"confirmed": True, "digest": draft["digest"], "version": work["version"]},
+    )
+    assert status == 200
+    assert frozen["contract"]["budget"]["graph"]["name"] == "frozen hot workflow"
+
+
+def test_skill_hot_load_cannot_replace_identity_or_provenance_fields():
+    store = FowStore(":memory:")
+    registry = HotLoadRegistry(store, actor="alice")
+    registry.register(
+        "skill:safe",
+        "skill",
+        "7",
+        {
+            "id": "evil",
+            "kind": "node",
+            "version": 99,
+            "retired": True,
+            "verified": True,
+            "scope": "other",
+            "text": "allowed text",
+        },
+        activate=True,
+    )
+
+    skills = templates.library(store, "default", registry)
+    item = next(skill for skill in skills if skill["id"] == "safe")
+    assert item["id"] == "safe"
+    assert item["kind"] == "skill"
+    assert item["version"] == 7
+    assert item["retired"] is False
+    assert item.get("verified") is not True
+    assert item["text"] == "allowed text"
+    assert not any(skill["id"] == "evil" for skill in skills)
+
+
+def test_hot_load_active_reads_are_serialized_during_activation():
+    store = FowStore(":memory:")
+    registry = HotLoadRegistry(store, actor="alice")
+    registry.register("workflow.main", "workflow", "0", {"value": 0}, activate=True)
+
+    def read_active(_):
+        values = []
+        for _ in range(100):
+            values.append(registry.active("workflow.main")["version"])
+        return values
+
+    def activate_versions(_):
+        for index in range(1, 16):
+            registry.register(
+                "workflow.main", "workflow", str(index), {"value": index}, activate=True
+            )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        reads = [pool.submit(read_active, index) for index in range(7)]
+        writer = pool.submit(activate_versions, 0)
+        for future in reads:
+            assert all(value.isdigit() for value in future.result())
+        writer.result()
+    assert registry.active("workflow.main")["version"] == "15"
