@@ -340,7 +340,7 @@ class MockAuthProvider(AuthProvider):
             raise ValueError("FOW_MOCK_AUTH_ROLE must be reader, author, or publisher")
         if not isinstance(permissions, (list, tuple, set, frozenset)):
             raise ValueError("FOW_MOCK_AUTH_PERMISSIONS must be a list or comma-separated string")
-        if any(item not in VALID_PERMISSIONS for item in permissions):
+        if any(not isinstance(item, str) or item not in VALID_PERMISSIONS for item in permissions):
             raise ValueError("FOW_MOCK_AUTH_PERMISSIONS contains an unknown permission")
         self.permissions = sorted(set(permissions))
 

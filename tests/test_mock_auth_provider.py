@@ -1,6 +1,8 @@
 import json
 import threading
 from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import pytest
@@ -82,8 +84,12 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
         )
         try:
             with urlopen(req) as response:
+                if "/callback" in path:
+                    return response.status, response.read().decode()
                 return response.status, json.load(response)
-        except Exception as exc:
+        except HTTPError as exc:
+            if "/callback" in path:
+                return exc.code, exc.read().decode()
             return exc.code, json.load(exc)
 
     try:
@@ -94,6 +100,28 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
         assert health["authConfigured"] is True
         status, pair = request("/api/v1/auth/dingtalk/start", "POST", {})
         assert status == 200 and pair["provider"] == "mock"
+        status, error = request(
+            "/api/v1/auth/dingtalk/callback?state=missing&authCode=mock-code"
+        )
+        assert status == 400 and error == "mock authorization expired"
+        status, error = request(
+            "/api/v1/auth/dingtalk/callback?state=" + quote(pair["state"])
+        )
+        assert status == 400 and error == "mock authorization cancelled"
+        expired = hub.start()
+        hub.pending[expired["state"]]["until"] = 0
+        status, error = request(
+            "/api/v1/auth/dingtalk/callback?state="
+            + quote(expired["state"])
+            + "&authCode=mock-code"
+        )
+        assert status == 400 and error == "mock authorization expired"
+        status, callback = request(
+            "/api/v1/auth/dingtalk/callback?state="
+            + quote(pair["state"])
+            + "&authCode=mock-code"
+        )
+        assert status == 200 and "Mock authorization complete" in callback
         status, session = request("/api/v1/auth/dingtalk/finish", "POST", pair)
         assert status == 200
         token = session["token"]
@@ -194,6 +222,16 @@ def test_mock_auth_rejects_unknown_permission_and_normalizes_empty_duplicates(tm
                 "FOW_ENV": "test",
                 "FOW_MOCK_AUTH_ENABLED": "true",
                 "FOW_MOCK_AUTH_PERMISSIONS": "read,unknown",
+            },
+            {},
+        )
+    with pytest.raises(ValueError, match="unknown permission"):
+        Hub(
+            tmp_path / "invalid-type.db",
+            {
+                "FOW_ENV": "test",
+                "FOW_MOCK_AUTH_ENABLED": "true",
+                "FOW_MOCK_AUTH_PERMISSIONS": [["read"]],
             },
             {},
         )
