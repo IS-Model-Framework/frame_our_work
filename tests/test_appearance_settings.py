@@ -37,8 +37,8 @@ def live_server(tmp_path, monkeypatch):
     server.api.executor.providers.catalog = lambda: []
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    wait_for_local_server(server, thread=thread, name="appearance live server")
     try:
+        wait_for_local_server(server, thread=thread, name="appearance live server")
         yield server
     finally:
         server.shutdown()

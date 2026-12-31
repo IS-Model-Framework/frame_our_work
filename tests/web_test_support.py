@@ -14,14 +14,20 @@ def wait_for_local_server(server, *, thread: Thread | None = None, name: str, ti
     deadline = time.monotonic() + timeout
     last_error: BaseException | None = None
     while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.001:
+            break
+        request_timeout = min(0.5, remaining)
         try:
-            with urlopen(url, timeout=0.5) as response:
+            with urlopen(url, timeout=request_timeout) as response:
                 if response.status == 200:
                     return
                 last_error = RuntimeError(f"health returned HTTP {response.status}")
         except (HTTPError, URLError, OSError) as exc:
             last_error = exc
-        time.sleep(0.02)
+        sleep_for = min(0.02, max(0.0, deadline - time.monotonic()))
+        if sleep_for:
+            time.sleep(sleep_for)
 
     thread_state = "unknown" if thread is None else f"alive={thread.is_alive()}"
     detail = f"; last error: {last_error}" if last_error else ""
