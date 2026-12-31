@@ -179,6 +179,254 @@ def ding_identity(cfg, code):
         return json.load(response)["unionId"]
 
 
+_DEV_AUTH_ENVIRONMENTS = frozenset({"development", "test"})
+
+
+def _auth_environment(cfg):
+    return str(cfg.get("FOW_ENV", "")).strip().lower()
+
+
+def _mock_auth_requested(cfg):
+    return _enabled(cfg.get("FOW_MOCK_AUTH_ENABLED"))
+
+
+class AuthProvider:
+    """Provider boundary for login, identity resolution, and session issuance."""
+
+    name = "unknown"
+    tenant_id = ""
+    team_members_are_authoritative = False
+
+    def ready(self):
+        raise NotImplementedError
+
+    def start(self):
+        raise NotImplementedError
+
+    def callback(self, state, code):
+        raise NotImplementedError
+
+    def finish(self, body):
+        raise NotImplementedError
+
+    def principal(self, token):
+        raise NotImplementedError
+
+    def team_members(self, team_id):
+        return ()
+
+
+class DingTalkAuthProvider(AuthProvider):
+    name = "dingtalk"
+
+    def __init__(self, cfg, member_lookup, pending, sessions, *, tenant_id):
+        self.cfg = cfg
+        self.member_lookup = member_lookup
+        self.pending = pending
+        self.sessions = sessions
+        self.tenant_id = tenant_id
+
+    def ready(self):
+        uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
+        return bool(
+            self.tenant_id
+            and self.cfg.get("DINGTALK_CLIENT_ID")
+            and self.cfg.get("DINGTALK_CLIENT_SECRET")
+            and uri.scheme == "https"
+            and uri.hostname
+            and uri.path == CALLBACK
+            and not uri.query
+            and not uri.fragment
+        )
+
+    def principal(self, token):
+        uid, until = self.sessions.get(key(token), ("", 0))
+        if until <= time.time():
+            self.sessions.pop(key(token), None)
+            raise Problem(401, "请登录钉钉")
+        return self.member_lookup(uid)
+
+    def start(self):
+        if not self.ready():
+            raise Problem(503, "DingTalk login is not configured")
+        self.pending.update(
+            {k: v for k, v in self.pending.items() if v["until"] > time.time()}
+        )
+        if len(self.pending) >= 500:
+            raise Problem(429, "too many login attempts")
+        state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.pending[state] = {
+            "proof": key(proof),
+            "until": time.time() + 300,
+            "status": "pending",
+        }
+        query = urlencode(
+            {
+                "client_id": self.cfg["DINGTALK_CLIENT_ID"],
+                "redirect_uri": self.cfg["DINGTALK_REDIRECT_URI"],
+                "scope": "openid corpid",
+                "response_type": "code",
+                "prompt": "consent",
+                "state": state,
+                "corpId": self.tenant_id,
+            }
+        )
+        return {"authorizationUrl": LOGIN + "?" + query, "state": state, "proof": proof}
+
+    def callback(self, state, code):
+        pair = self.pending.get(state)
+        if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
+            raise Problem(400, "authorization expired")
+        pair["status"] = "exchanging"
+        try:
+            if not code:
+                raise Problem(400, "authorization cancelled")
+            uid = ding_identity(self.cfg, code)
+            self.member_lookup(uid)
+        except Exception as exc:
+            pair["status"] = "denied"
+            if isinstance(exc, Problem):
+                raise
+            raise Problem(502, "DingTalk code exchange failed") from None
+        pair.update(status="ready", uid=uid)
+        return "DingTalk authorization complete; return to Frame Our Work"
+
+    def finish(self, body):
+        state = body["state"]
+        pair = self.pending.get(state)
+        if (
+            not pair
+            or pair["until"] <= time.time()
+            or not secrets.compare_digest(pair["proof"], key(body["proof"]))
+        ):
+            raise Problem(401, "login expired")
+        if pair["status"] in ("pending", "exchanging"):
+            return {"pending": True}
+        del self.pending[state]
+        if pair["status"] != "ready":
+            raise Problem(403, "authorization was not completed")
+        principal = self.member_lookup(pair["uid"])
+        token = secrets.token_urlsafe(32)
+        self.sessions.update(
+            {k: v for k, v in self.sessions.items() if v[1] > time.time()}
+        )
+        self.sessions[key(token)] = (pair["uid"], time.time() + 8 * 3600)
+        return {"token": token, "principal": principal}
+
+
+class MockAuthProvider(AuthProvider):
+    """Deterministic login provider for development and test environments only."""
+
+    name = "mock"
+    team_members_are_authoritative = True
+
+    def __init__(self, cfg, pending, sessions, *, tenant_id):
+        self.cfg = cfg
+        self.pending = pending
+        self.sessions = sessions
+        self.tenant_id = tenant_id
+        self.subject = str(cfg.get("FOW_MOCK_AUTH_USER_ID", "mock-user")).strip()
+        self.team_id = str(cfg.get("FOW_MOCK_AUTH_TEAM_ID", "mock-team")).strip()
+        self.handle = str(cfg.get("FOW_MOCK_AUTH_HANDLE", self.subject)).strip()
+        self.role = str(cfg.get("FOW_MOCK_AUTH_ROLE", "author")).strip()
+        permissions = cfg.get("FOW_MOCK_AUTH_PERMISSIONS")
+        if permissions is None:
+            permissions = Hub.DEFAULT_PERMISSIONS.get(self.role, frozenset())
+        elif isinstance(permissions, str):
+            permissions = [item.strip() for item in permissions.split(",") if item.strip()]
+        if not self.subject or not self.team_id or not self.handle:
+            raise ValueError("mock auth identity fields must be non-empty")
+        if self.role not in Hub.DEFAULT_PERMISSIONS:
+            raise ValueError("FOW_MOCK_AUTH_ROLE must be reader, author, or publisher")
+        if not isinstance(permissions, (list, tuple, set, frozenset)):
+            raise ValueError("FOW_MOCK_AUTH_PERMISSIONS must be a list or comma-separated string")
+        if any(not isinstance(item, str) or item not in VALID_PERMISSIONS for item in permissions):
+            raise ValueError("FOW_MOCK_AUTH_PERMISSIONS contains an unknown permission")
+        self.permissions = sorted(set(permissions))
+
+    def ready(self):
+        return True
+
+    def _principal(self, subject=None):
+        subject = subject or self.subject
+        return {
+            "member": key(self.tenant_id + "\0" + subject),
+            "corpId": self.tenant_id,
+            "teamId": self.team_id,
+            "team": self.team_id,
+            "role": self.role,
+            "handle": self.handle,
+            "permissions": list(self.permissions),
+        }
+
+    def principal(self, token):
+        subject, until = self.sessions.get(key(token), ("", 0))
+        if until <= time.time():
+            self.sessions.pop(key(token), None)
+            raise Problem(401, "请重新登录")
+        if subject != self.subject:
+            raise Problem(401, "mock session subject is invalid")
+        return self._principal(subject)
+
+    def team_members(self, team_id):
+        return (self._principal(),) if team_id == self.team_id else ()
+
+    def start(self):
+        state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.pending.update(
+            {k: v for k, v in self.pending.items() if v["until"] > time.time()}
+        )
+        if len(self.pending) >= 500:
+            raise Problem(429, "too many login attempts")
+        self.pending[state] = {
+            "proof": key(proof),
+            "until": time.time() + 300,
+            "status": "ready",
+            "uid": self.subject,
+        }
+        return {
+            "provider": self.name,
+            "authorizationUrl": "mock://login?state=" + state,
+            "state": state,
+            "proof": proof,
+        }
+
+    def callback(self, state, code):
+        pair = self.pending.get(state)
+        if not pair or pair["until"] <= time.time() or pair["status"] != "ready":
+            raise Problem(400, "mock authorization expired")
+        if not code:
+            raise Problem(400, "mock authorization cancelled")
+        return "Mock authorization complete; return to Frame Our Work"
+
+    def finish(self, body):
+        state = body["state"]
+        pair = self.pending.get(state)
+        if (
+            not pair
+            or pair["until"] <= time.time()
+            or not secrets.compare_digest(pair["proof"], key(body["proof"]))
+        ):
+            raise Problem(401, "login expired")
+        del self.pending[state]
+        if pair["status"] != "ready":
+            raise Problem(403, "mock authorization was not completed")
+        token = secrets.token_urlsafe(32)
+        self.sessions.update(
+            {k: v for k, v in self.sessions.items() if v[1] > time.time()}
+        )
+        self.sessions[key(token)] = (self.subject, time.time() + 8 * 3600)
+        return {"token": token, "principal": self._principal()}
+
+
+def make_auth_provider(cfg, member_lookup, pending, sessions, *, tenant_id):
+    if _mock_auth_requested(cfg):
+        if _auth_environment(cfg) not in _DEV_AUTH_ENVIRONMENTS:
+            raise ValueError("mock auth requires FOW_ENV=development or test")
+        return MockAuthProvider(cfg, pending, sessions, tenant_id=tenant_id or "mock-corp")
+    return DingTalkAuthProvider(cfg, member_lookup, pending, sessions, tenant_id=tenant_id)
+
+
 class Hub:
     DEFAULT_PERMISSIONS = {
         "reader": frozenset({"read", "download"}),
@@ -194,6 +442,15 @@ class Hub:
         self.bot_lock = threading.Lock()
         self.pending = {}
         self.sessions = {}
+        if _mock_auth_requested(cfg):
+            self.corp = str(cfg.get("FOW_MOCK_AUTH_TENANT", "mock-corp")).strip() or "mock-corp"
+        self.auth_provider = make_auth_provider(
+            cfg,
+            self.member,
+            self.pending,
+            self.sessions,
+            tenant_id=self.corp,
+        )
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.scan_interval = float(scan_interval if scan_interval is not None else cfg.get("FOW_MEMORY_REFRESH_SCAN_SECONDS", 30))
         if self.scan_interval <= 0:
@@ -317,20 +574,6 @@ class Hub:
         ):
             if name not in columns:
                 self.db.execute(f"ALTER TABLE fow_trusted_executions ADD COLUMN {name} {definition}")
-
-    def ready(self):
-        uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
-        return bool(
-            self.corp
-            and self.cfg.get("DINGTALK_CLIENT_ID")
-            and self.cfg.get("DINGTALK_CLIENT_SECRET")
-            and uri.scheme == "https"
-            and uri.hostname
-            and uri.path == CALLBACK
-            and not uri.query
-            and not uri.fragment
-            and self.members
-        )
 
     def member(self, uid):
         entry = self.members.get(uid)
@@ -529,80 +772,29 @@ class Hub:
             return {str(item).strip() for item in raw if str(item).strip()}
         return {item.strip() for item in str(raw).split(",") if item.strip()}
 
+    def ready(self):
+        return self.auth_provider.ready() and (
+            self.auth_provider.name == "mock" or bool(self.members)
+        )
+
+    def dingtalk_configured(self):
+        return self.auth_provider.name == "dingtalk" and self.ready()
+
+    # Keep the Hub-facing auth contract stable while allowing provider replacement.
     def principal(self, token):
-        uid, until = self.sessions.get(key(token), ("", 0))
-        if until <= time.time():
-            self.sessions.pop(key(token), None)
-            raise Problem(401, "请登录钉钉")
-        return self.member(uid)
+        return self.auth_provider.principal(token)
 
     def start(self):
-        if not self.ready():
-            raise Problem(503, "等待管理员配置钉钉应用和试点成员")
         with self.changed:
-            self.pending = {k: v for k, v in self.pending.items() if v["until"] > time.time()}
-            if len(self.pending) >= 500:
-                raise Problem(429, "请稍后重试")
-            state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            self.pending[state] = {
-                "proof": key(proof),
-                "until": time.time() + 300,
-                "status": "pending",
-            }
-        query = urlencode(
-            {
-                "client_id": self.cfg["DINGTALK_CLIENT_ID"],
-                "redirect_uri": self.cfg["DINGTALK_REDIRECT_URI"],
-                "scope": "openid corpid",
-                "response_type": "code",
-                "prompt": "consent",
-                "state": state,
-                "corpId": self.corp,
-            }
-        )
-        return {"authorizationUrl": LOGIN + "?" + query, "state": state, "proof": proof}
+            return self.auth_provider.start()
 
     def callback(self, state, code):
         with self.changed:
-            pair = self.pending.get(state)
-            if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
-                raise Problem(400, "授权已失效，请返回 FOW 重试。")
-            pair["status"] = "exchanging"
-        try:
-            if not code:
-                raise Problem(400, "授权已取消")
-            uid = ding_identity(self.cfg, code)
-            self.member(uid)
-        except Exception as exc:
-            with self.changed:
-                pair["status"] = "denied"
-            if isinstance(exc, Problem):
-                raise
-            raise Problem(502, "钉钉换码失败，请检查应用权限或网络。") from None
-        with self.changed:
-            pair.update(status="ready", uid=uid)
-        return "钉钉授权完成，请返回 Frame Our Work。"
+            return self.auth_provider.callback(state, code)
 
     def finish(self, body):
         with self.changed:
-            state = body["state"]
-            pair = self.pending.get(state)
-            if (
-                not pair
-                or pair["until"] <= time.time()
-                or not secrets.compare_digest(pair["proof"], key(body["proof"]))
-            ):
-                raise Problem(401, "登录已失效，请重试")
-            if pair["status"] in ("pending", "exchanging"):
-                return {"pending": True}
-            del self.pending[state]
-            if pair["status"] != "ready":
-                raise Problem(403, "授权未完成或不在试点名单，请联系管理员")
-            principal = self.member(pair["uid"])
-            token = secrets.token_urlsafe(32)
-            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > time.time()}
-            self.sessions[key(token)] = (pair["uid"], time.time() + 8 * 3600)
-            return {"token": token, "principal": principal}
+            return self.auth_provider.finish(body)
 
     def put(self, token, rows):
         if not isinstance(rows, list) or not 1 <= len(rows) <= 64:
@@ -736,7 +928,10 @@ class Hub:
             raise ValueError("editors must not contain duplicates")
 
     def _team_member_ids(self, team):
-        return {
+        provider_members = self.auth_provider.team_members(team)
+        if self.auth_provider.team_members_are_authoritative:
+            return {member["member"] for member in provider_members}
+        result = {
             key(self.corp + "\0" + uid)
             for uid, entry in self.members.items()
             if entry.get("corpId") == self.corp
@@ -744,6 +939,8 @@ class Hub:
             and entry.get("handle")
             and entry.get("role") in ("reader", "author", "publisher")
         }
+        result.update(member["member"] for member in provider_members)
+        return result
 
     def _bot_editors(self, row):
         try:
@@ -1311,10 +1508,29 @@ class Hub:
         }
         if team_id is None:
             return {"teams": [team]}
-        members = []
-        for uid, entry in self.members.items():
-            if entry.get("teamId", entry.get("team")) == p["teamId"] and entry.get("corpId") == self.corp:
-                members.append({"memberId": key(self.corp + "\0" + uid), "handle": entry.get("handle"), "role": entry.get("role")})
+        provider_members = self.auth_provider.team_members(p["teamId"])
+        if self.auth_provider.team_members_are_authoritative:
+            members = [
+                {
+                    "memberId": member["member"],
+                    "handle": member["handle"],
+                    "role": member["role"],
+                }
+                for member in provider_members
+            ]
+        else:
+            members = []
+            for uid, entry in self.members.items():
+                if entry.get("teamId", entry.get("team")) == p["teamId"] and entry.get("corpId") == self.corp:
+                    members.append({"memberId": key(self.corp + "\0" + uid), "handle": entry.get("handle"), "role": entry.get("role")})
+            members.extend(
+                {
+                    "memberId": member["member"],
+                    "handle": member["handle"],
+                    "role": member["role"],
+                }
+                for member in provider_members
+            )
         return {**team, "members": members}
 
     @staticmethod
@@ -2573,10 +2789,13 @@ def make_handler(hub, service=None, *, internal=None):
             if internal is not None and internal != is_internal_path:
                 raise Problem(404, "not found")
             if get and path == "/health":
-                return service.health() if service else {
+                health = service.health() if service else {
                     "ok": True, "mode": "team", "authRequired": True,
-                    "dingtalkConfigured": hub.ready(),
+                    "dingtalkConfigured": hub.dingtalk_configured(),
                 }
+                if not service and hub.auth_provider.name != "dingtalk":
+                    health.update(authProvider=hub.auth_provider.name, authConfigured=hub.ready())
+                return health
             if get and path in ("/live", "/health/live"):
                 return service.liveness() if service else {"ok": True, "status": "live"}
             if get and path in ("/ready", "/health/ready"):
@@ -2873,14 +3092,17 @@ class FowServer:
                     raise ValueError(f"trusted execution internal listener requires {name}")
 
     def health(self):
-        return {
+        health = {
             "ok": self._started,
             "status": "running" if self._started else "stopped",
             "mode": "team",
             "authRequired": True,
-            "dingtalkConfigured": self.hub.ready(),
+            "dingtalkConfigured": self.hub.dingtalk_configured(),
             "bound": self.endpoint if self._started else None,
         }
+        if self.hub.auth_provider.name != "dingtalk":
+            health.update(authProvider=self.hub.auth_provider.name, authConfigured=self.hub.ready())
+        return health
 
     def liveness(self):
         return {"ok": not self.hub._closed, "status": "live" if not self.hub._closed else "closed"}
