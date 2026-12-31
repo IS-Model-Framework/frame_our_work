@@ -24,6 +24,7 @@ function ensureProjectsState() {
       projectOverviewFor: null,
       projectOverviewLoading: false,
       projectOverviewError: null,
+      projectOverviewRequestId: 0,
       createProjectOpen: false,
       createProjectError: null,
       projectDraft: { name: "", projectId: "", status: "active" },
@@ -50,24 +51,31 @@ function ensureProjectsState() {
 async function loadProjectOverview(projectId, opts = {}) {
   const st = ensureProjectsState();
   if (!isProjectsTeamMode() || !projectId) {
+    st.projectOverviewRequestId += 1;
     st.projectOverview = null;
     st.projectOverviewFor = null;
+    st.projectOverviewLoading = false;
     st.projectOverviewError = null;
     return;
   }
+  const requestId = ++st.projectOverviewRequestId;
   st.projectOverviewLoading = true;
   if (!opts.keepError) st.projectOverviewError = null;
   if (ui.view === "projects" && !opts.silentRender) render();
   try {
-    st.projectOverview = await api(`/projects/${encodeURIComponent(projectId)}/overview`);
+    const overview = await api(`/projects/${encodeURIComponent(projectId)}/overview`);
+    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
+    st.projectOverview = overview;
     st.projectOverviewFor = projectId;
     st.projectOverviewError = null;
   } catch (err) {
+    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
     st.projectOverviewError = err;
     if (!opts.silentToast) {
       window.fowFeedback?.toastError?.(err, { title: "Project Overview load failed" });
     }
   } finally {
+    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
     st.projectOverviewLoading = false;
     if (ui.view === "projects" && !opts.silentRender) render();
   }
@@ -759,6 +767,10 @@ async function handleProjectsAction(el) {
     st.selectedProjectId = pid;
     st.createTaskError = null;
     st.tasksError = null;
+    st.projectOverviewRequestId += 1;
+    st.projectOverview = null;
+    st.projectOverviewFor = null;
+    st.projectOverviewLoading = false;
     st.projectOverviewError = null;
     render();
     await Promise.all([loadProjectTasks(pid), loadProjectOverview(pid)]);
