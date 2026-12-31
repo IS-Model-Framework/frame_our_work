@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from server import fow_server
-from server.fow_server import Hub, Problem, request_context
+from server.fow_server import Hub, Problem, load_config, request_context
 
 PUBLIC_ORIGIN = "https://fow.frame.infiscale.cn"
 
@@ -77,6 +77,40 @@ def test_malformed_redirect_uri_is_not_ready_or_raised(tmp_path):
         hub.db.close()
 
 
+def test_custom_origin_and_legacy_config_are_supported(tmp_path):
+    custom = "https://team.example.test"
+    hub = make_hub(tmp_path)
+    try:
+        hub.cfg["FOW_PUBLIC_ORIGIN"] = custom
+        hub.cfg["DINGTALK_REDIRECT_URI"] = custom + fow_server.CALLBACK
+        assert hub.ready()
+        params = parse_qs(urlsplit(hub.start()["authorizationUrl"]).query)
+        assert params["redirect_uri"] == [custom + fow_server.CALLBACK]
+    finally:
+        hub.db.close()
+
+    config = tmp_path / "legacy.env"
+    config.write_text(
+        "DINGTALK_CLIENT_ID=test-app-key\n"
+        "DINGTALK_CLIENT_SECRET=test-app-secret\n"
+        "DINGTALK_CORP_ID=test-corp-id\n"
+        f"DINGTALK_REDIRECT_URI={custom}{fow_server.CALLBACK}\n",
+        encoding="utf-8",
+    )
+    assert load_config(config)["FOW_PUBLIC_ORIGIN"] == custom
+
+
+def test_invalid_public_origin_is_not_ready(tmp_path):
+    hub = make_hub(tmp_path)
+    try:
+        hub.cfg["FOW_PUBLIC_ORIGIN"] = PUBLIC_ORIGIN + "/login"
+        assert not hub.ready()
+        hub.cfg["FOW_PUBLIC_ORIGIN"] = "https://["
+        assert not hub.ready()
+    finally:
+        hub.db.close()
+
+
 def test_oauth_success_session_logout_and_no_cookie(tmp_path, monkeypatch):
     hub = make_hub(tmp_path)
     monkeypatch.setattr(fow_server, "ding_identity", lambda cfg, code: "uid-1")
@@ -94,7 +128,16 @@ def test_oauth_success_session_logout_and_no_cookie(tmp_path, monkeypatch):
         callback = (
             f"{fow_server.CALLBACK}?state={pair['state']}&nonce={params['nonce'][0]}&authCode=code"
         )
-        status, _, headers = call(conn, "GET", callback, headers={"X-Forwarded-Proto": "https"})
+        status, _, headers = call(
+            conn,
+            "GET",
+            callback,
+            headers={
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "fow.frame.infiscale.cn",
+                "X-Forwarded-Port": "443",
+            },
+        )
         assert status == 200 and "Set-Cookie" not in headers
         status, result, _ = call(conn, "POST", "/api/v1/auth/dingtalk/finish", pair)
         assert status == 200 and result["principal"]["handle"] == "user"
@@ -162,7 +205,27 @@ def test_callback_rejects_plain_http_and_hides_upstream_details(tmp_path, monkey
         _, pair, _ = call(conn, "POST", "/api/v1/auth/dingtalk/start", {})
         nonce = hub.pending[pair["state"]]["nonce"]
         upstream_callback = f"{fow_server.CALLBACK}?state={pair['state']}&nonce={nonce}&authCode=code"
-        status, body, _ = call(conn, "GET", upstream_callback, headers={"X-Forwarded-Proto": "https"})
+        status, body, _ = call(
+            conn,
+            "GET",
+            upstream_callback,
+            headers={
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "other.example.test",
+                "X-Forwarded-Port": "443",
+            },
+        )
+        assert status == 400 and "code" not in body
+        status, body, _ = call(
+            conn,
+            "GET",
+            upstream_callback,
+            headers={
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "fow.frame.infiscale.cn",
+                "X-Forwarded-Port": "443",
+            },
+        )
         assert status == 502 and "code" not in body
     finally:
         conn.close()

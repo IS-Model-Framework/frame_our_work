@@ -134,6 +134,64 @@ def _configured(value):
     return bool(value) and not (value.startswith("<") and value.endswith(">"))
 
 
+def _origin_key(value):
+    """Return a normalized HTTPS origin or None for an unsafe URL."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        port = parsed.port
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.path.rstrip("/")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not 1 <= port <= 65535)
+    ):
+        return None
+    return parsed.hostname.lower(), None if port in (None, 443) else port
+
+
+def _callback_origin(value):
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        parsed.port
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.path != CALLBACK
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return _origin_key(f"{parsed.scheme}://{parsed.netloc}")
+
+
+def _callback_origin_text(value):
+    if _callback_origin(value) is None:
+        return None
+    parsed = urlsplit(str(value).strip())
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
+
+
+def _configured_origin(cfg):
+    """Use an explicit public origin, or derive one for legacy configs."""
+    if "FOW_PUBLIC_ORIGIN" in cfg:
+        return _origin_key(cfg.get("FOW_PUBLIC_ORIGIN"))
+    return _callback_origin(cfg.get("DINGTALK_REDIRECT_URI"))
+
+
 def _trusted_proxy(client_address, cfg):
     host = client_address[0] if isinstance(client_address, tuple) else str(client_address or "")
     configured = cfg.get("FOW_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
@@ -166,7 +224,6 @@ def load_config(path=CONFIG / ".env"):
         "FOW_SERVER_HOST": "127.0.0.1",
         "FOW_SERVER_PORT": "8080",
         "FOW_SERVER_TLS": "false",
-        "FOW_PUBLIC_ORIGIN": PUBLIC_ORIGIN,
         "FOW_TRUSTED_PROXY_HOSTS": "127.0.0.1,::1",
         "FOW_REQUIRE_HTTPS": "true",
         "FOW_SERVER_MTLS": "false",
@@ -178,6 +235,12 @@ def load_config(path=CONFIG / ".env"):
             if line and not line.startswith("#") and "=" in line:
                 name, value = line.split("=", 1)
                 cfg[name.strip()] = value.strip()
+    if "FOW_PUBLIC_ORIGIN" not in cfg:
+        cfg["FOW_PUBLIC_ORIGIN"] = (
+            _callback_origin_text(cfg.get("DINGTALK_REDIRECT_URI"))
+            if _callback_origin(cfg.get("DINGTALK_REDIRECT_URI"))
+            else PUBLIC_ORIGIN
+        )
     host = str(cfg.get("FOW_SERVER_HOST", "127.0.0.1")).strip()
     if host not in {"127.0.0.1", "::1", "localhost"} and not _enabled(cfg.get("FOW_SERVER_ALLOW_PUBLIC")):
         raise ValueError("public server binding requires FOW_SERVER_ALLOW_PUBLIC=true")
@@ -355,26 +418,22 @@ class Hub:
 
     def ready(self):
         try:
-            uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
+            redirect_origin = _callback_origin(self.cfg.get("DINGTALK_REDIRECT_URI"))
             valid = bool(
                 self.corp
                 and _configured(self.cfg.get("DINGTALK_CLIENT_ID"))
                 and _configured(self.cfg.get("DINGTALK_CLIENT_SECRET"))
                 and _configured(self.cfg.get("DINGTALK_CORP_ID"))
-                and uri.scheme == "https"
-                and uri.hostname
-                and uri.path == CALLBACK
-                and not uri.query
-                and not uri.fragment
+                and redirect_origin
                 and self.members
             )
-            public = urlsplit(self.cfg.get("FOW_PUBLIC_ORIGIN", ""))
-            if self.cfg.get("FOW_PUBLIC_ORIGIN"):
-                valid = valid and public.scheme == "https" and public.hostname and not public.path.rstrip("/")
-                valid = valid and not public.username and not public.password and not public.query and not public.fragment
-                valid = valid and (uri.scheme, uri.hostname, uri.port) == (public.scheme, public.hostname, public.port)
+            public_origin = _configured_origin(self.cfg)
+            if public_origin is not None:
+                valid = valid and redirect_origin == public_origin
+            else:
+                valid = False
             return valid
-        except ValueError:
+        except (TypeError, ValueError):
             return False
 
     def member(self, uid):
@@ -2645,6 +2704,11 @@ def make_handler(hub, service=None, *, internal=None):
                 )
                 if _enabled(hub.cfg.get("FOW_REQUIRE_HTTPS")) and context["scheme"] != "https":
                     raise Problem(400, "钉钉回调必须通过 HTTPS 访问")
+                request_host = context["host"]
+                if context["port"] and ":" not in request_host.rsplit("]", 1)[-1]:
+                    request_host = f"{request_host}:{context['port']}"
+                if _origin_key(f"{context['scheme']}://{request_host}") != _configured_origin(hub.cfg):
+                    raise Problem(400, "invalid callback origin")
                 return hub.callback(
                     q.get("state", [""])[0],
                     q.get("authCode", q.get("code", [""]))[0],

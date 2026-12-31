@@ -1,6 +1,6 @@
 ﻿# FOW 团队服务 · 内网试点
 
-所有路径以 IT 指定的部署根目录为准。使用 Python 3.12 标准库，仅启动团队 API，不加载桌面执行器。`config/tls.key`、`config/tls.crt` 为部署环境的 TLS 身份；私钥不得进入仓库或桌面包。桌面客户端通过外部 `FOW_SERVER_URL` 和可选 `FOW_SERVER_CA_FILE` 配置连接，并严格校验证书与主机名。服务默认拒绝匿名访问。旧实验快照不导入团队数据库。
+所有路径以 IT 指定的部署根目录为准。使用 Python 3.12 标准库，仅启动团队 API，不加载桌面执行器。Nginx 负责公网 TLS 终止，Hub 仅绑定 loopback HTTP；公网证书和私钥由 Nginx 部署管理，不进入仓库或桌面包。桌面客户端通过外部 `FOW_SERVER_URL` 和可选 `FOW_SERVER_CA_FILE` 配置连接，并严格校验证书与主机名。服务默认拒绝匿名访问。旧实验快照不导入团队数据库。
 
 ## 请 IT 办理
 
