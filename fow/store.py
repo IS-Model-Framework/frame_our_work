@@ -630,7 +630,6 @@ class FowStore:
     def transition_persistent_run(
         self, run_id: str, action: str, team_id: str | None = None
     ) -> dict[str, Any]:
-        current = self.get_persistent_run(run_id, team_id)
         transitions = {
             "pause": ({"queued", "running"}, "paused"),
             "resume": ({"paused"}, "running"),
@@ -640,13 +639,19 @@ class FowStore:
             allowed, target = transitions[action]
         except KeyError:
             raise StoreError("unsupported persistent run action") from None
-        if current["status"] not in allowed:
-            raise StoreError(f"cannot {action} persistent run from {current['status']}")
         with self.write():
-            self._conn.execute(
-                "UPDATE persistent_runs SET status=?,blocked_reason=NULL,version=version+1,updated_at=? WHERE run_id=?",
-                (target, utc_now(), run_id),
+            current = self.get_persistent_run(run_id, team_id)
+            if current["status"] not in allowed:
+                raise StoreError(f"cannot {action} persistent run from {current['status']}")
+            placeholders = ",".join("?" for _ in allowed)
+            updated = self._conn.execute(
+                f"UPDATE persistent_runs SET status=?,blocked_reason=NULL,version=version+1,updated_at=? "
+                f"WHERE run_id=? AND team_id=? AND status IN ({placeholders})",
+                (target, utc_now(), run_id, current["teamId"], *sorted(allowed)),
             )
+            if updated.rowcount != 1:
+                current = self.get_persistent_run(run_id, team_id)
+                raise StoreError(f"cannot {action} persistent run from {current['status']}")
         return self.get_persistent_run(run_id, team_id)
 
     def append_persistent_run_event(
