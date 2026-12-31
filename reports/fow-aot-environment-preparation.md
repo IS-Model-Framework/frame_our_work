@@ -154,12 +154,17 @@ The descriptor records Linux Python `>=3.11`, Hub `pip install -e .`, offline
 `fow/packed/run.sh`; jaxlib/libtpu versions remain bundle-captured because the
 repository does not pin them.
 
-Focused contract test:
+Focused contract tests, including the bundle wheel gate:
 
 ```text
-python -m pytest -q tests/test_runtime_adapter.py tests/test_consumer_integration.py tests/test_server_health.py tests/test_flex.py
-22 passed in 24.20s
+python -m pytest -q tests/test_fow_aot_env_contract.py tests/test_runtime_adapter.py tests/test_consumer_integration.py tests/test_server_health.py tests/test_flex.py
+23 passed in 23.90s
 ```
+
+The repository-owned preflight now rejects a bundle unless `wheels-new/`
+contains all three required classes: `jax-0.11.2-*.whl`, `jaxlib-*.whl`, and
+`libtpu-*.whl`. `jaxlib` and `libtpu` versions remain bundle-captured because
+this repository does not pin those versions.
 
 Direct server-dispatch smoke (no TPU claim):
 
@@ -171,7 +176,8 @@ Additional checks:
 
 ```text
 python -m compileall -q fow server fow_app.py: passed
-python -m ruff check fow/runtime_adapter.py fow/api/http.py tests/test_runtime_adapter.py: All checks passed!
+python -m ruff check fow/runtime_adapter.py fow/api/http.py tests/test_runtime_adapter.py tests/test_fow_aot_env_contract.py: All checks passed!
+bash -n scripts/prepare_fow_aot_env.sh: passed
 git diff --check: passed
 ```
 

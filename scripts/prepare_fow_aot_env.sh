@@ -127,6 +127,10 @@ tar -tf "$bundle" | grep -Fx 'python312.tar.gz' >/dev/null || fail "$bundle lack
 tar -tf "$bundle" | grep -Eq '^wheels-new/[^/]+\.whl$' || fail "$bundle lacks wheels-new/*.whl"
 tar -tf "$bundle" | grep -Eq '^wheels-new/jax-0\.11\.2(-[^/]*)?\.whl$' || \
     fail "$bundle lacks a JAX 0.11.2 wheel"
+tar -tf "$bundle" | grep -Eq '^wheels-new/jaxlib-[^/]+\.whl$' || \
+    fail "$bundle lacks a jaxlib wheel"
+tar -tf "$bundle" | grep -Eq '^wheels-new/libtpu-[^/]+\.whl$' || \
+    fail "$bundle lacks a libtpu wheel"
 echo "flex_bundle=$bundle"
 echo "worker_contract=python3.12 + JAX 0.11.2 + jaxlib/libtpu wheels + TPU v6 lite"
 echo "operator_contract=SkyPilot pool shared-v6e, accelerator tpu-v6e-1, num_nodes=1"
