@@ -179,13 +179,11 @@ def ding_identity(cfg, code):
         return json.load(response)["unionId"]
 
 
-_DEV_AUTH_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing"})
+_DEV_AUTH_ENVIRONMENTS = frozenset({"development", "test"})
 
 
 def _auth_environment(cfg):
-    return str(
-        cfg.get("FOW_ENV", cfg.get("APP_ENV", cfg.get("ENVIRONMENT", "")))
-    ).strip().lower()
+    return str(cfg.get("FOW_ENV", "")).strip().lower()
 
 
 def _mock_auth_requested(cfg):
@@ -375,7 +373,11 @@ class MockAuthProvider(AuthProvider):
 
     def start(self):
         state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        self.pending.clear()
+        self.pending.update(
+            {k: v for k, v in self.pending.items() if v["until"] > time.time()}
+        )
+        if len(self.pending) >= 500:
+            raise Problem(429, "too many login attempts")
         self.pending[state] = {
             "proof": key(proof),
             "until": time.time() + 300,

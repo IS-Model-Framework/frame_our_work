@@ -41,14 +41,22 @@ def test_mock_auth_is_not_selected_by_provider_name_without_explicit_enable(tmp_
     finally:
         hub.db.close()
 
-@pytest.mark.parametrize("environment", ["production", "staging", ""])
-def test_mock_auth_cannot_be_enabled_outside_dev_or_test(tmp_path, environment):
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"FOW_ENV": "production"},
+        {"FOW_ENV": "staging"},
+        {"FOW_ENV": ""},
+        {"FOW_ENV": "dev"},
+        {"FOW_ENV": "testing"},
+        {"APP_ENV": "development"},
+        {"ENVIRONMENT": "testing"},
+    ],
+)
+def test_mock_auth_cannot_be_enabled_outside_dev_or_test(tmp_path, cfg):
+    cfg = {**cfg, "FOW_MOCK_AUTH_ENABLED": "true"}
     with pytest.raises(ValueError, match="FOW_ENV"):
-        Hub(
-            tmp_path / "team.db",
-            {"FOW_ENV": environment, "FOW_MOCK_AUTH_ENABLED": "true"},
-            {},
-        )
+        Hub(tmp_path / "team.db", cfg, {})
 
 
 def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
@@ -137,6 +145,21 @@ def test_mock_auth_uses_only_provider_members_and_custom_permissions(tmp_path):
                 "role": "reader",
             }
         ]
+    finally:
+        hub.db.close()
+
+
+def test_mock_auth_keeps_concurrent_login_pairs(tmp_path):
+    hub = Hub(
+        tmp_path / "team.db",
+        {"FOW_ENV": "test", "FOW_MOCK_AUTH_ENABLED": "true"},
+        {},
+    )
+    try:
+        first = hub.start()
+        hub.start()
+        result = hub.finish(first)
+        assert result["principal"]["member"]
     finally:
         hub.db.close()
 
