@@ -132,3 +132,73 @@ def test_first_run_path_explains_mode_contract_and_next_action(live_server):
         assert "下一步" in page.locator(".run-context").inner_text()
         _shot(page, "04-run-draft-context")
         browser.close()
+
+
+def test_legacy_draft_and_regression_no_winner_keep_actions_visible(live_server):
+    pw = pytest.importorskip("playwright.sync_api")
+    base = f"http://127.0.0.1:{live_server.server_port}"
+    with pw.sync_playwright() as playwright:
+        browser = _launch_browser(playwright)
+        page = browser.new_page(viewport={"width": 1380, "height": 900})
+        page.set_default_timeout(12000)
+        page.goto(base + "/")
+        page.locator("body:not(.sign-in) #content .page").first.wait_for()
+
+        status, legacy = live_server.api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "title": "Legacy FLEX draft",
+                "objective": "Keep freeze available",
+                "targetRatio": 0.9,
+                "profile": "flex-packed16-v6e",
+                "maxTrials": 3,
+            },
+        )
+        assert status == 201
+        page.reload()
+        page.locator(".run-row").filter(has_text="Legacy FLEX draft").click()
+        page.locator('[data-action="freeze"]').last.wait_for()
+        assert page.locator('[data-action="freeze"]').count() >= 1
+        _shot(page, "04-run-draft-context")
+
+        status, report_work = live_server.api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "title": "Regression no winner",
+                "objective": "Open the regression report",
+                "targetRatio": 0.9,
+            },
+        )
+        assert status == 201
+        live_server.api.dispatch(
+            "POST",
+            f"/api/v2/works/{report_work['work_id']}/contract/freeze",
+            {
+                "confirmed": True,
+                "digest": report_work["draft"]["digest"],
+                "version": report_work["version"],
+            },
+        )
+        live_server.api.store.update_work_status(report_work["work_id"], WorkStatus.NO_WINNER)
+        page.reload()
+        page.locator(".run-row").filter(has_text="Regression no winner").click()
+        for profile in ("lloscope-offline-v1", "jax-compat-v1"):
+            page.evaluate(
+                """profile => {
+                    const w = current();
+                    w.contract.execution_profile_id = profile;
+                    w.contract.workload.tests = ["tests/example.py"];
+                    ui.tab = "trace";
+                    render();
+                }""",
+                profile,
+            )
+            page.locator('.run-context [data-tab="report"]').wait_for()
+            page.locator('.run-context [data-tab="report"]').click()
+            assert page.locator('nav [data-tab="report"]').get_attribute("aria-selected") == "true"
+            assert page.locator(".document").filter(has_text="复测报告").is_visible()
+            if profile == "jax-compat-v1":
+                _shot(page, "05-blocked-result")
+        browser.close()

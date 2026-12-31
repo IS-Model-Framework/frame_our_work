@@ -571,7 +571,7 @@ function draftView(w) {
       </div>
       <div class="actions">
         ${btn("edit-draft", needsUpdate ? "更新旧版草稿" : "编辑合同", "edit")}
-        ${needsUpdate ? "<small>请先核对新版验收门槛</small>" : btn("freeze", "确认并冻结合同", "check", "primary")}
+        ${needsUpdate ? "<small>请先核对新版验收门槛，门禁条提供冻结合同操作</small>" : btn("freeze", "确认并冻结合同", "check", "primary")}
       </div>
     </div>
     ${renderHumanGateBar(w)}
@@ -1885,6 +1885,7 @@ function regressionView(w) {
     go = actions[w.status];
   const tabs = [
     ["trace", "Bot 拓扑与回归", "fork"],
+    ["report", "复测报告", "shield"],
     ["artifacts", `产物与记录${ensureRunLiveState(w.work_id).artifacts ? ` · ${ensureRunLiveState(w.work_id).artifacts.length}` : ""}`, "artifact"],
     ["spec", "任务合同", "json"],
     ["events", "原始记录", "clock"],
@@ -1912,6 +1913,8 @@ function regressionView(w) {
           ? renderRoundtablePanel(w) + renderArtifactsBrowser(w)
           : ui.tab === "spec"
             ? `<section class="document"><div class="spread"><h2>${icon("json")} 任务合同</h2><code>${esc(w.contract_digest)}</code></div><pre style="margin-top:12px">${json(w.contract)}</pre></section>`
+            : ui.tab === "report"
+              ? `<section class="document"><h2>${icon("shield")} 复测报告 · <code>${w.contract.base_revision.slice(0, 8)}</code></h2><p>${r ? `通过用例 ${r.success} / ${r.total}；${r.sameCases == null ? "首次回归" : r.sameCases ? "复跑清单一致" : "复跑清单有变"}。` : "尚未生成复测报告。"}</p>${r ? r.cases.map((c) => `<p class="${c.state === "pass" ? "" : "bad"}"><code>${esc(c.state)}　${esc(c.name)}</code> ${esc(c.reason)}</p>`).join("") : '<div class="await"><h2>等待执行离线回归</h2><p>执行回归后，报告会在这里显示每个用例的结果与阻塞原因。</p></div>'}</section>`
             : graph(w) +
               renderRoundtablePanel(w) +
               `<div class="table-title"><h2>${icon("shield")} 回归报告 · <code>${w.contract.base_revision.slice(0, 8)}</code></h2><small>${w.contract.workload.tests.length} 个测试模块</small></div>${

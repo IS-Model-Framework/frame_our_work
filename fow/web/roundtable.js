@@ -114,7 +114,7 @@ function renderHumanGateBar(w) {
     <div class="actions">
       ${
         isDraftContract
-          ? `<span class="meta-chip">请使用页首「确认并冻结合同」</span>`
+          ? `<button type="button" class="primary" data-action="freeze">${icon("check")}确认并冻结合同</button>`
           : isWaiting
           ? `<button type="button" data-gate-reject="${esc(activeGate.gateId)}" data-gate-attempt="${activeGate.attempt || 1}">${icon("ban")}驳回并重跑</button>
              <button type="button" class="primary" data-gate-approve="${esc(activeGate.gateId)}" data-gate-attempt="${activeGate.attempt || 1}">${icon("check")}通过并继续</button>`
