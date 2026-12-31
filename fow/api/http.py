@@ -29,6 +29,7 @@ from ..memory_refresh import (
 from ..packed.campaign import PROFILE, Flex
 from ..packed.workspace import sky
 from ..runtime import FowRuntime, check_budget
+from ..runtime_adapter import ConsumerRuntimeAdapter, discover_capabilities
 from ..store import FowStore, StoreError
 from ..update import APP_VERSION, update_status
 
@@ -78,6 +79,7 @@ class FowApi:
         self.model = model
         self.actor = actor
         self.authority = authority
+        self.runtime_adapter = ConsumerRuntimeAdapter(store)
         self._hot_load = HotLoadRegistry(store, team_id=team_id, actor=actor)
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
@@ -347,6 +349,8 @@ class FowApi:
 
     def _route(self, method, route, data, query=None):
         query = query or {}
+        if route == ["runtime", "capabilities"] and method == "GET":
+            return 200, {"schema": "fow.runtime.discovery.v1", "capabilities": discover_capabilities()}
         if route == ["persistent-runs"]:
             if method == "GET":
                 return 200, {"runs": self.store.list_persistent_runs(self.team_id)}
@@ -569,6 +573,10 @@ class FowApi:
                     return 200, self.store.update_run_metrics(run_id, data, self.team_id)
             if len(route) == 3 and route[2] in {"metadata", "bot"} and method == "POST":
                 return 200, self.store.save_run_metadata(run_id, data, self.team_id)
+            if len(route) == 3 and route[2] == "runtime-handshake" and method == "POST":
+                return 200, self.runtime_adapter.handshake(run_id, data, team_id=self.team_id)
+            if len(route) == 3 and route[2] == "runtime-call" and method == "POST":
+                return 200, self.runtime_adapter.call(run_id, data, team_id=self.team_id)
             if len(route) == 3 and route[2] == "consumer-receipt" and method == "POST":
                 return 200, self.store.accept_consumer_receipt(run_id, data, self.team_id)
             if len(route) == 3 and route[2] == "artifacts":
