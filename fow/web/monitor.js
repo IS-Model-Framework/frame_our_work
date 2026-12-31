@@ -1069,6 +1069,38 @@ function skyPilotDashboardPanel() {
     ${info.notice ? `<p class="sub" role="status">${esc(info.notice)}</p>` : ""}</section>`;
 }
 
+function fowMonitorPanelView() {
+  const works = Array.isArray(ui.works) ? ui.works : [];
+  const operations = Array.isArray(ui.operations) ? ui.operations : [];
+  const records = Array.isArray(ui.team?.records)
+    ? ui.team.records.filter((item) => ["feature", "backlog", "fow_feature"].includes(item?.kind))
+    : [];
+  const server = ui.team
+    ? `${ui.team.error ? "reconcile error" : "connected"} · cursor ${ui.team.cursor ?? "—"}`
+    : "local-only; no team reconcile state exposed";
+  const update = ui.update?.available
+    ? `update available (${ui.update.version || "version not exposed"})`
+    : `current app v${ui.appVersion || "—"}`;
+  const statusLabel = (value) => String(value || "not reported");
+  return `<section class="fow-monitor-panel" data-fow-monitor="true" aria-label="FOW maintenance monitor">
+    <div class="fow-monitor-scope"><b>FOW maintenance monitor</b><span>Separate from Project Overview; no project-owned records are merged here.</span></div>
+    <div class="fow-monitor-grid">
+      <section class="compare-section"><h2>Feature backlog</h2>
+        ${records.length ? `<div class="fow-record-list">${records.map((record) => `<article data-fow-record="${esc(record.id || "")}"><strong>${esc(record.title || record.name || record.id || "Unnamed feature")}</strong><span class="status ${esc(statusLabel(record.status))}">${esc(statusLabel(record.status))}</span><small>${esc(record.owner || record.updated || "")}</small></article>`).join("")}</div>` : '<p class="sub" data-fow-records-empty>No FOW feature records are exposed by the current backend.</p>'}
+      </section>
+      <section class="compare-section"><h2>Persistent Runs</h2>
+        ${works.length ? `<div class="fow-record-list">${works.slice(0, 12).map((work) => `<article data-fow-run="${esc(work.work_id || "")}"><strong>${esc(work.title || work.work_id)}</strong><span class="status ${esc(statusLabel(work.status))}">${esc(statusLabel(work.status))}</span><small>${esc(work.updated_at || work.created_by || "")}</small></article>`).join("")}</div>` : '<p class="sub">No persistent runs exposed.</p>'}
+      </section>
+      <section class="compare-section"><h2>Worker / WIP</h2>
+        <p data-fow-running>${ui.running ? `Active run: ${esc(ui.running)}` : "No active local run"}</p>
+        ${operations.length ? `<ul>${operations.slice(0, 8).map((item) => `<li><b>${esc(item.title || item.workId || "Work")}</b> · ${esc(item.nextAction || item.reason || item.status || "attention")}</li>`).join("")}</ul>` : '<p class="sub">No attention items exposed.</p>'}
+      </section>
+      <section class="compare-section"><h2>Server / reconcile</h2><p data-fow-reconcile>${esc(server)}</p><p class="sub">Hot-loading: the backend exposes no explicit hot-loading state.</p></section>
+      <section class="compare-section"><h2>Release status</h2><p data-fow-release>${esc(update)}</p><p class="sub">Only the app update endpoint is shown; no release is inferred.</p></section>
+    </div>
+  </section>`;
+}
+
 function monitorCenterView() {
   const data = ui.compareData || { groups: [], runs: [], total: 0 };
   const groups = data.groups || [];
@@ -1104,13 +1136,17 @@ function monitorCenterView() {
 
   const panel = ui.monitorPanel || "kernels";
   const headingTitle =
-    panel === "bots"
+    panel === "fow"
+      ? "FOW maintenance monitor"
+      : panel === "bots"
       ? "Bot 监控总览"
       : panel === "skypilot"
         ? "SkyPilot TPU"
         : "Kernels 优化总览";
   const headingSub =
-    panel === "bots"
+    panel === "fow"
+      ? "FOW feature backlog, persistent runs, worker/WIP, server reconcile and release state. This scope excludes Project Overview data."
+      : panel === "bots"
       ? "实时俯瞰全部 Bot 的协作唤起拓扑、工作状态、记忆刷新计划与近期请求摘要。"
       : panel === "skypilot"
         ? "查看部署配置提供的 SkyPilot TPU Dashboard 入口。该入口只读，不在 FOW 内嵌或代理上游页面。"
@@ -1131,8 +1167,9 @@ function monitorCenterView() {
       <button type="button" class="filter-pill ${panel === "bots" ? "active" : ""}" data-monitor-panel="bots" role="tab" aria-selected="${panel === "bots"}">${icon("bot")}Bot 监控总览</button>
       <button type="button" class="filter-pill ${panel === "kernels" ? "active" : ""}" data-monitor-panel="kernels" role="tab" aria-selected="${panel === "kernels"}">${icon("chart")}Kernels 监控</button>
       <button type="button" class="filter-pill ${panel === "skypilot" ? "active" : ""}" data-monitor-panel="skypilot" role="tab" aria-selected="${panel === "skypilot"}">${icon("monitor")}SkyPilot TPU</button>
+      <button type="button" class="filter-pill ${panel === "fow" ? "active" : ""}" data-monitor-panel="fow" role="tab" aria-selected="${panel === "fow"}">${icon("layers")}FOW 维护监控</button>
     </div>
-    ${panel === "bots" ? (typeof window.botMonitorPanelView === "function" ? window.botMonitorPanelView() : "") : panel === "skypilot" ? skyPilotDashboardPanel() : `
+    ${panel === "fow" ? fowMonitorPanelView() : panel === "bots" ? (typeof window.botMonitorPanelView === "function" ? window.botMonitorPanelView() : "") : panel === "skypilot" ? skyPilotDashboardPanel() : `
     ${stats([
       [
         "1 · 端到端 / 主核时间",
