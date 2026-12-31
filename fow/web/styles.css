@@ -2518,6 +2518,39 @@ dialog > .actions:last-child {
   margin-top: 8px;
 }
 
+.login-mode {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.login-mode legend {
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.mode-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.mode-choice input { margin-top: 3px; }
+.mode-choice b, .mode-choice small { display: block; }
+.mode-choice small, .login-team-fields > small { margin-top: 3px; color: var(--muted); line-height: 1.5; }
+.login-mode-note { margin: 0 0 12px; font-size: 12px; color: var(--ink-2); }
+.login-team-fields { display: grid; gap: 10px; }
+.login-team-fields[hidden] { display: none; }
+
 .dev-entry {
   display: grid;
   text-align: center;
@@ -2742,6 +2775,51 @@ dialog > .actions:last-child {
   .metrics > div:first-child {
     border-top: 0;
   }
+}
+
+/* Core run context: keep ownership, reason, and next action together. */
+.run-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.run-context.is-blocked { border-color: var(--err-border); background: var(--err-bg); }
+.run-context.is-waiting { border-color: var(--warn-border); background: var(--warn-bg); }
+.run-context-main { display: flex; flex-wrap: wrap; gap: 8px 18px; min-width: 0; }
+.run-context-item { display: grid; gap: 2px; min-width: 120px; font-size: 12px; }
+.run-context-item b { font-size: 11px; color: var(--muted); }
+.run-context .actions { flex-shrink: 0; }
+
+.create-flow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 18px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.create-flow span { color: var(--muted); }
+.create-flow span.active { color: var(--brand); font-weight: 650; }
+.create-flow small { margin-left: auto; color: var(--dim); }
+.form-next { color: var(--muted); font-size: 12px; margin-right: auto; }
+
+@media (max-width: 640px) {
+  .run-context { align-items: flex-start; flex-direction: column; }
+  .run-context .actions { width: 100%; }
+  .run-context .actions button { width: 100%; }
+  .create-flow small { margin-left: 0; width: 100%; }
+  .form-next { width: 100%; margin-right: 0; }
 }
 
 /* =========================================================================
