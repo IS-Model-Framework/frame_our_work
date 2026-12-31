@@ -46,3 +46,12 @@ activates the version in the same transaction; there is no silent overwrite.
 
 The implementation is in `fow/hot_loading.py`; `FowStore` remains the SQLite
 transaction authority and `FowApi` provides the local route surface.
+
+## Read-path wiring
+
+The local API passes the registry into the existing readers. Active
+`workflow:{profile}` records feed `templates.template` and `templates.catalog`;
+active `skill:{id}` records overlay `templates.library`, `suggest`, and `bind`;
+`config:workflow` is merged as a default in the preview path, while explicit
+request fields remain authoritative. The approved `global-policy` payload is
+read by workflow handoff; a pending proposal is never visible to that path.

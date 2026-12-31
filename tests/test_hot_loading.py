@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import pytest
 
+from fow import templates
 from fow.api.http import FowApi
 from fow.domain import digest_json
 from fow.hot_loading import HotLoadError, HotLoadRegistry
+from fow.packed.campaign import PROFILE
 from fow.store import FowStore
 
 
@@ -90,3 +92,44 @@ def test_local_api_exposes_versioned_hot_load_contract():
     assert detail["active"]["checksum"] == created["checksum"]
     assert detail["audit"][-1]["eventType"] == "hot_load.activate"
 
+
+def test_active_workflow_skill_config_and_policy_are_read_through_real_paths():
+    store = FowStore(":memory:")
+    api = FowApi(store, actor="alice")
+
+    base_graph = templates.template(PROFILE)
+    workflow_payload = {"profile": PROFILE, "graph": {**base_graph, "name": "Hot workflow"}}
+    api.hot_load.register(
+        f"workflow:{PROFILE}", "workflow", "2", workflow_payload, activate=True
+    )
+    assert templates.template(PROFILE, hot_load=api.hot_load)["name"] == "Hot workflow"
+
+    api.hot_load.register(
+        "skill:review", "skill", "3", {"id": "review", "title": "Review", "text": "hot skill"}, activate=True
+    )
+    skills = templates.library(store, "default", api.hot_load)
+    assert next(item for item in skills if item["id"] == "review")["text"] == "hot skill"
+
+    status, work = api.dispatch(
+        "POST", "/api/v2/works", {"title": "Config", "objective": "Config"}
+    )
+    assert status == 201
+    api.hot_load.register("config:workflow", "config", "1", {"maxTrials": 2}, activate=True)
+    contract = api._preview(work, {"profile": api.runtime.harness.profile_id}).to_dict()
+    assert contract["budget"]["maxTrials"] == 2
+
+    status, frozen = api.dispatch(
+        "POST",
+        f"/api/v2/works/{work['work_id']}/contract/freeze",
+        {"confirmed": True, "digest": work["draft"]["digest"], "version": work["version"]},
+    )
+    assert status == 200 and frozen["status"] == "contract_frozen"
+    proposal = api.hot_load.register(
+        "global-policy", "policy", "1", {"text": "approved policy"}, activate=True
+    )["proposal"]
+    api.hot_load.approve("global-policy", proposal["proposalId"])
+    status, handoff = api.dispatch(
+        "GET", f"/api/v2/works/{work['work_id']}/handoff/contract", None
+    )
+    assert status == 200
+    assert handoff["evidencePolicy"] == "approved policy"

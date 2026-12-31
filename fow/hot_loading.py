@@ -475,6 +475,22 @@ class HotLoadRegistry:
             )
         return result[0] if resource_id is not None and result else (None if resource_id else result)
 
+    def active_payload(self, resource_id: str, *, kind: str | None = None) -> Any | None:
+        """Read only the selected, checksum-validated payload for a resource."""
+        item = self.active(resource_id)
+        if item is None:
+            return None
+        if kind is not None and item["kind"] != kind:
+            raise HotLoadError(f"active resource kind mismatch: {resource_id}")
+        return item["payload"]
+
+    def active_payloads(self, *, kind: str | None = None) -> list[dict[str, Any]]:
+        """Return selected records for a kind so callers can overlay bounded inputs."""
+        records = self.active()
+        if kind is not None:
+            records = [item for item in records if item["kind"] == kind]
+        return records
+
     def versions(self, resource_id: str) -> list[dict[str, Any]]:
         rows = self.store._conn.execute(
             "SELECT * FROM hot_load_versions WHERE team_id=? AND resource_id=? ORDER BY created_at, version_id",
@@ -509,4 +525,3 @@ class HotLoadRegistry:
             }
             for row in self.store._conn.execute(query, args)
         ]
-
