@@ -14,6 +14,8 @@ The persistent run is a local control-plane projection. Its backlog, next action
 
 Blocked tasks remain visible and isolated. If another task is queued or running, the run remains runnable; the run becomes `blocked` only when no task can proceed. A failed task is terminal for this bounded model. Artifact references are retained on the task and can point to the existing Run/Artifact records; artifact creation or release is outside this change.
 
+Gate commands validate and transition in memory before their event is recorded. A failed local dispatch persists the `blocked` gate state before recording the failed transition, so replaying its event ID cannot execute the local adapter again. A `worker_finished` event that fails reconciliation is marked processed with its failure reason; retrying the same event ID returns the recorded failure without reapplying the task update.
+
 ## Later gates
 
 | Gate | Current scope | Later requirement |

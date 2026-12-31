@@ -4,7 +4,7 @@ from fow.api.http import FowApi
 from fow.domain import digest_json
 from fow.execution_gates import GateError, GateStage, RollbackPlan
 from fow.persistent_run import PersistentRunController
-from fow.store import FowStore
+from fow.store import FowStore, StoreError
 
 
 def test_worker_finished_is_idempotent_and_durable(tmp_path):
@@ -224,3 +224,112 @@ def test_gate_observe_suggest_and_approve_api_routes_persist_state(tmp_path):
     )
     assert status == 200 and approved["gate"]["approval"]["scope"] == "local"
     store.close()
+
+
+def test_failed_suggest_event_id_can_retry_after_observation(tmp_path):
+    store = FowStore(tmp_path / "gate-retry.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="gate retry", tasks=[])
+
+    with pytest.raises(GateError, match="suggest requires current observation"):
+        controller.suggest(run["runId"], {"action": "run-local"}, actor="reviewer-1", event_id="suggest-1")
+    assert store.get_persistent_run_events(run["runId"]) == []
+
+    controller.observe(
+        run["runId"],
+        {"revision": "r1"},
+        evidence_id="obs-1",
+        environment_digest="env-1",
+        actor="observer-1",
+    )
+    retried = controller.suggest(
+        run["runId"], {"action": "run-local"}, actor="reviewer-1", event_id="suggest-1"
+    )
+    assert retried["gate"]["stage"] == GateStage.SUGGEST.value
+    assert [item["eventId"] for item in store.get_persistent_run_events(run["runId"])] == [
+        f"{run['runId']}:gate:observe:obs-1",
+        "suggest-1",
+    ]
+    store.close()
+
+
+def test_failed_local_dispatch_persists_blocked_and_duplicate_event_is_safe(tmp_path):
+    db = tmp_path / "dispatch-failure.db"
+    store = FowStore(db)
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="dispatch failure", tasks=[])
+    controller.observe(
+        run["runId"],
+        {"revision": "r1"},
+        evidence_id="obs-1",
+        environment_digest="env-1",
+        actor="observer-1",
+    )
+    controller.suggest(run["runId"], {"action": "run-local"}, actor="reviewer-1")
+    controller.approve(
+        run["runId"],
+        scope="local",
+        actor="operator-1",
+        authority="operator",
+        rollback=RollbackPlan("restore", "checkpoint-1"),
+    )
+    calls = []
+
+    def execute():
+        calls.append("execute")
+        raise RuntimeError("boom")
+
+    with pytest.raises(GateError, match="local dispatch failed"):
+        controller.dispatch_local(
+            run["runId"],
+            environment_digest="env-1",
+            actor="operator-1",
+            authority="operator",
+            execute=execute,
+            rollback=lambda _: None,
+            event_id="dispatch-fail-1",
+        )
+    blocked = store.get_persistent_run(run["runId"])
+    assert blocked["gate"]["stage"] == GateStage.BLOCKED.value
+    assert blocked["gate"]["blockedReason"] == "local dispatch failed: RuntimeError"
+    store.close()
+
+    reopened = FowStore(db)
+    controller = PersistentRunController(reopened)
+    replay = controller.dispatch_local(
+        run["runId"],
+        environment_digest="env-1",
+        actor="operator-1",
+        authority="operator",
+        execute=execute,
+        rollback=lambda _: None,
+        event_id="dispatch-fail-1",
+    )
+    assert replay["gate"]["stage"] == GateStage.BLOCKED.value
+    assert calls == ["execute"]
+    reopened.close()
+
+
+def test_failed_worker_finished_event_is_persisted_and_not_replayed_after_restart(tmp_path):
+    db = tmp_path / "worker-failure.db"
+    store = FowStore(db)
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="worker failure", tasks=[{"taskId": "task-1"}])
+
+    with pytest.raises(StoreError, match="unsupported worker_finished status"):
+        controller.worker_finished(run["runId"], task_id="task-1", status="invalid", event_id="worker-fail-1")
+    failed_event = store.get_persistent_run_events(run["runId"])[0]
+    assert failed_event["processedAt"]
+    assert failed_event["failureReason"] == "unsupported worker_finished status"
+    store.close()
+
+    reopened = FowStore(db)
+    controller = PersistentRunController(reopened)
+    with pytest.raises(StoreError, match="unsupported worker_finished status"):
+        controller.worker_finished(
+            run["runId"], task_id="task-1", status="succeeded", event_id="worker-fail-1"
+        )
+    state = reopened.get_persistent_run(run["runId"])
+    assert state["tasks"][0]["status"] == "queued"
+    assert len(reopened.get_persistent_run_events(run["runId"])) == 1
+    reopened.close()

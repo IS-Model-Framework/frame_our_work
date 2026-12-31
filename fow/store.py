@@ -176,6 +176,7 @@ class FowStore:
                     actor TEXT NOT NULL,
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     processed_at TEXT,
+                    failure_reason TEXT,
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (run_id, event_id)
                 );
@@ -355,6 +356,10 @@ class FowStore:
         persistent_run_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(persistent_runs)")}
         if "gate_state_json" not in persistent_run_columns:
             self._conn.execute("ALTER TABLE persistent_runs ADD COLUMN gate_state_json TEXT NOT NULL DEFAULT '{}'")
+            self._conn.commit()
+        event_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(persistent_run_events)")}
+        if "failure_reason" not in event_columns:
+            self._conn.execute("ALTER TABLE persistent_run_events ADD COLUMN failure_reason TEXT")
             self._conn.commit()
 
     @staticmethod
@@ -537,6 +542,7 @@ class FowStore:
             "payload": payload,
             "data": payload,
             "processedAt": row["processed_at"],
+            "failureReason": row["failure_reason"],
             "createdAt": row["created_at"],
         }
 
@@ -667,6 +673,26 @@ class FowStore:
             args.append(event_type)
         query += " ORDER BY created_at, event_id"
         return [self._persistent_event_dict(row) for row in self._conn.execute(query, args).fetchall()]
+
+    def fail_persistent_run_event(
+        self,
+        run_id: str,
+        event_id: str,
+        reason: str,
+        team_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.get_persistent_run(run_id, team_id)
+        with self.write():
+            self._conn.execute(
+                "UPDATE persistent_run_events SET processed_at=COALESCE(processed_at, ?), failure_reason=COALESCE(failure_reason, ?) WHERE run_id=? AND event_id=?",
+                (utc_now(), reason, run_id, event_id),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM persistent_run_events WHERE run_id=? AND event_id=?", (run_id, event_id)
+            ).fetchone()
+        if not row:
+            raise StoreError("persistent run event not found")
+        return self._persistent_event_dict(row)
 
     def record_persistent_checkpoint(
         self,
