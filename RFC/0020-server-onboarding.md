@@ -55,12 +55,12 @@ Only write these values to the deployment environment's private `config/.env`, u
 
 ```text
 # Set by IT for the deployment environment.
-FOW_SERVER_HOST=<IT-bind-address>
+FOW_SERVER_HOST=127.0.0.1
 FOW_SERVER_PORT=8080
 DINGTALK_CLIENT_ID=<AppKey>
 DINGTALK_CLIENT_SECRET=<AppSecret>
 DINGTALK_CORP_ID=<CorpId>
-DINGTALK_REDIRECT_URI=https://<company-domain>/api/v1/auth/dingtalk/callback
+DINGTALK_REDIRECT_URI=https://fow.frame.infiscale.cn/api/v1/auth/dingtalk/callback
 ```
 
 Never put `AppSecret` in the EXE, chat, Git, or desktop config.
@@ -89,13 +89,13 @@ cd <IT-deployment-root>
 nohup bash scripts/start_server.sh > logs/server.stdout 2>&1 < /dev/null &
 ```
 
-Verify `GET https://<IT-team-service>/health`. Real acceptance must include two same-team users, one other-team user, one unlisted user, and one reader. Check login, incremental pull, read-only behavior, cross-team isolation, version conflict, logout, and revocation. Simulation tests do not replace enterprise login.
+Verify `GET https://fow.frame.infiscale.cn/health`. Real acceptance must include two same-team users, one other-team user, one unlisted user, and one reader. Check login, incremental pull, read-only behavior, cross-team isolation, version conflict, logout, and revocation. Simulation tests do not replace enterprise login.
 
-The release does not include a systemd unit. `scripts/start_server.sh` is the service definition and requires readable `config/.env`, `config/tls.crt`, and `config/tls.key` before it starts. The Hub binds `FOW_SERVER_HOST:FOW_SERVER_PORT` (the example is `127.0.0.1:8080`) and speaks TLS itself, so a same-host Nginx gateway must use `proxy_pass https://127.0.0.1:8080` with upstream certificate verification enabled. The complete site template is `server/nginx/fow.conf.example`; it proxies all paths, not only the callback, because the desktop first needs `/health` and then the `start`, callback, `finish`, session, and sync paths, and its access log format omits OAuth query strings.
+The release does not include a systemd unit. `scripts/start_server.sh` is the service definition and requires readable `config/.env` and `config/members.json` before it starts. The Hub binds `127.0.0.1:8080` over loopback HTTP while Nginx terminates public TLS. The complete site template is `server/nginx/fow.conf.example`; it proxies all paths, not only the callback, because the desktop first needs `/health` and then the `start`, callback, `finish`, session, and sync paths, and its access log format omits OAuth query strings.
 
-For a first Ubuntu deployment, install the release under an IT-managed root, copy `config/.env.example` to `config/.env` with mode `600`, copy `config/members.json.example` to `config/members.json`, install the Hub certificate and key with the key at mode `600`, then run `bash scripts/start_server.sh > logs/server.log 2>&1 &`. Verify the private listener with a strict `curl --cacert <hub-ca.pem> --resolve <host>:8080:127.0.0.1 https://<host>:8080/health`; only a JSON response with `ok=true`, `mode=team`, `authRequired=true`, and `dingtalkConfigured=true` is ready for the public gateway.
+For a first Ubuntu deployment, install the release under an IT-managed root, copy `config/.env.example` to `config/.env` with mode `600`, copy `config/members.json.example` to `config/members.json`, then run `bash scripts/start_server.sh > logs/server.log 2>&1 &`. Verify the private listener with `curl --resolve 127.0.0.1:8080:127.0.0.1 http://127.0.0.1:8080/health`; only a JSON response with `ok=true`, `mode=team`, `authRequired=true`, and `dingtalkConfigured=true` is ready for the public gateway.
 
-The desktop has no production URL default. Set `FOW_SERVER_URL` to the HTTPS origin without a path or query, and optionally set `FOW_SERVER_CA_FILE` to the company CA bundle; the client keeps hostname and certificate verification enabled and never falls back to HTTP. The OAuth sequence is local session probe, Hub `GET /health`, Hub `POST /api/v1/auth/dingtalk/start`, official DingTalk browser authorization, Hub callback `GET /api/v1/auth/dingtalk/callback`, and desktop polling of Hub `POST /api/v1/auth/dingtalk/finish`.
+The desktop defaults to `https://fow.frame.infiscale.cn`. Set `FOW_SERVER_URL` to the HTTPS origin without a path or query, and optionally set `FOW_SERVER_CA_FILE` to the company CA bundle; the client keeps hostname and certificate verification enabled and never falls back to HTTP. The OAuth sequence is local session probe, Hub `GET /health`, Hub `POST /api/v1/auth/dingtalk/start`, official DingTalk browser authorization, Hub callback `GET /api/v1/auth/dingtalk/callback`, and desktop polling of Hub `POST /api/v1/auth/dingtalk/finish`.
 
 SkyPilot is configured by `FOW_SKYPILOT_TEAMS_JSON`, keyed by `<CorpId>:<teamId>`, with an explicit `enabled` flag and a trusted HTTPS URL. The service does not fall back to a global URL or accept HTTP; it checks the authenticated enterprise/team binding and `execute` permission on every request. FOW only opens the upstream SkyPilot native login page and never collects, stores, or forwards SkyPilot credentials.
 

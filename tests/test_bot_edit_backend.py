@@ -148,7 +148,7 @@ def test_bot_login_path_issues_session_for_local_mock_user(tmp_path, monkeypatch
     try:
         status, pair = call(httpd, "", "POST", "/api/v1/auth/dingtalk/start", {})
         assert status == 200
-        hub.callback(pair["state"], "owner")
+        hub.callback(pair["state"], "owner", nonce=hub.pending[pair["state"]]["nonce"])
         status, result = call(
             httpd,
             "",

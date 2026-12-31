@@ -216,7 +216,7 @@ Proton CPU 的 `summary.json` 重点看 `counts`、`exitCode`、`invalidReport`�
 
 ## 团队部署
 
-Hub 使用部署根目录下的 `config/.env`、`config/tls.crt`、`config/tls.key`、`config/members.json`、`data/` 和 `logs/`。完整步骤、Nginx 443 模板、证书校验、钉钉 OAuth 顺序和观测 API 见 [server/README.md](server/README.md)；产品/协议背景见 [RFC/0020-server-onboarding.md](RFC/0020-server-onboarding.md)。
+Hub 使用部署根目录下的 `config/.env`、`config/members.json`、`data/` 和 `logs/`。`config/tls.crt` 与 `config/tls.key` 仅在 Hub 自己终止 TLS（`FOW_SERVER_TLS=true`）时作为 Hub TLS identity 使用。本公共域名部署设置 `FOW_SERVER_TLS=false`，由 Nginx 持有公网证书并终止 TLS，再通过 loopback HTTP 代理到 `127.0.0.1:8080`；此模式下 Hub 不加载这两个文件。完整步骤、Nginx 443 模板、证书校验、钉钉 OAuth 顺序和观测 API 见 [server/README.md](server/README.md)；产品/协议背景见 [RFC/0020-server-onboarding.md](RFC/0020-server-onboarding.md)。
 
 部署要点：
 

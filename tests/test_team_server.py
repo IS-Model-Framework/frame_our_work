@@ -234,7 +234,7 @@ def test_oauth_pair_is_single_use_and_checks_corp(tmp_path, monkeypatch):
         for _ in range(3):
             pair = h.start()
             with pytest.raises(Problem) as denied:
-                h.callback(pair["state"], "code")
+                h.callback(pair["state"], "code", nonce=h.pending[pair["state"]]["nonce"])
             assert denied.value.status == 403
             with pytest.raises(Problem):
                 h.finish(pair)
@@ -246,7 +246,7 @@ def test_oauth_pair_is_single_use_and_checks_corp(tmp_path, monkeypatch):
             h.callback("unknown", "code")
         with pytest.raises(Problem):
             h.finish(dict(pair, proof="wrong"))
-        h.callback(pair["state"], "code")
+        h.callback(pair["state"], "code", nonce=h.pending[pair["state"]]["nonce"])
         with pytest.raises(Problem):
             h.callback(pair["state"], "code")
         result = h.finish(pair)
@@ -335,7 +335,7 @@ def test_two_desktops_sync_and_switch_accounts(tmp_path, monkeypatch):
     def login(d, uid):
         assert d.dispatch("GET", "/api/v2/overview", None)[0] == 401
         assert d.dispatch("POST", "/api/v2/server/login", {}) == (200, {"pending": True})
-        h.callback(d.pair["state"], uid)
+        h.callback(d.pair["state"], uid, nonce=h.pending[d.pair["state"]]["nonce"])
         assert d.dispatch("POST", "/api/v2/server/finish", {}) == (200, {"authenticated": True})
 
     def wait_for(d, predicate):

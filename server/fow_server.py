@@ -56,6 +56,7 @@ CONFIG = ROOT / "config"
 CALLBACK = "/api/v1/auth/dingtalk/callback"
 LOGIN = "https://login.dingtalk.com/oauth2/auth"
 API = "https://api.dingtalk.com/v1.0"
+PUBLIC_ORIGIN = "https://fow.frame.infiscale.cn"
 
 VALID_PERMISSIONS = frozenset({"read", "execute", "edit", "publish", "accept", "download", "admin"})
 BOT_SERVER_FIELDS = frozenset(
@@ -128,12 +129,103 @@ def _enabled(value):
     return value is True or str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _configured(value):
+    value = str(value or "").strip()
+    return bool(value) and not (value.startswith("<") and value.endswith(">"))
+
+
+def _origin_key(value):
+    """Return a normalized HTTPS origin or None for an unsafe URL."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        port = parsed.port
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.path.rstrip("/")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not 1 <= port <= 65535)
+    ):
+        return None
+    return parsed.hostname.lower(), None if port in (None, 443) else port
+
+
+def _callback_origin(value):
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        parsed.port
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.path != CALLBACK
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return _origin_key(f"{parsed.scheme}://{parsed.netloc}")
+
+
+def _callback_origin_text(value):
+    if _callback_origin(value) is None:
+        return None
+    parsed = urlsplit(str(value).strip())
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port
+    return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
+
+
+def _configured_origin(cfg):
+    """Use an explicit public origin, or derive one for legacy configs."""
+    if "FOW_PUBLIC_ORIGIN" in cfg:
+        return _origin_key(cfg.get("FOW_PUBLIC_ORIGIN"))
+    return _callback_origin(cfg.get("DINGTALK_REDIRECT_URI"))
+
+
+def _trusted_proxy(client_address, cfg):
+    host = client_address[0] if isinstance(client_address, tuple) else str(client_address or "")
+    configured = cfg.get("FOW_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
+    allowed = {item.strip() for item in str(configured).split(",") if item.strip()}
+    return host in allowed
+
+
+def request_context(headers, client_address, cfg, *, tls=False):
+    """Use forwarded identity only when the peer is an explicitly trusted proxy."""
+    direct_host = client_address[0] if isinstance(client_address, tuple) else str(client_address or "")
+    trusted = _trusted_proxy(client_address, cfg)
+    if trusted:
+        scheme = str(headers.get("X-Forwarded-Proto", "")).split(",", 1)[0].strip().lower()
+        scheme = scheme if scheme in {"http", "https"} else ("https" if tls else "http")
+        host = str(headers.get("X-Forwarded-Host", "")).split(",", 1)[0].strip()
+        host = host or str(headers.get("Host", "")).split(",", 1)[0].strip()
+        client_ip = str(headers.get("X-Real-IP", "")).strip() or direct_host
+        port = str(headers.get("X-Forwarded-Port", "")).split(",", 1)[0].strip()
+    else:
+        scheme = "https" if tls else "http"
+        host = str(headers.get("Host", "")).split(",", 1)[0].strip()
+        client_ip = direct_host
+        port = ""
+    return {"trustedProxy": trusted, "scheme": scheme, "host": host, "port": port, "clientIp": client_ip}
+
+
 def load_config(path=CONFIG / ".env"):
     """Load service configuration with a loopback-only default."""
     cfg = {
         "FOW_SERVER_HOST": "127.0.0.1",
         "FOW_SERVER_PORT": "8080",
         "FOW_SERVER_TLS": "false",
+        "FOW_TRUSTED_PROXY_HOSTS": "127.0.0.1,::1",
+        "FOW_REQUIRE_HTTPS": "true",
         "FOW_SERVER_MTLS": "false",
         "FOW_SERVER_ALLOW_PUBLIC": "false",
     }
@@ -143,6 +235,12 @@ def load_config(path=CONFIG / ".env"):
             if line and not line.startswith("#") and "=" in line:
                 name, value = line.split("=", 1)
                 cfg[name.strip()] = value.strip()
+    if "FOW_PUBLIC_ORIGIN" not in cfg:
+        cfg["FOW_PUBLIC_ORIGIN"] = (
+            _callback_origin_text(cfg.get("DINGTALK_REDIRECT_URI"))
+            if _callback_origin(cfg.get("DINGTALK_REDIRECT_URI"))
+            else PUBLIC_ORIGIN
+        )
     host = str(cfg.get("FOW_SERVER_HOST", "127.0.0.1")).strip()
     if host not in {"127.0.0.1", "::1", "localhost"} and not _enabled(cfg.get("FOW_SERVER_ALLOW_PUBLIC")):
         raise ValueError("public server binding requires FOW_SERVER_ALLOW_PUBLIC=true")
@@ -319,18 +417,24 @@ class Hub:
                 self.db.execute(f"ALTER TABLE fow_trusted_executions ADD COLUMN {name} {definition}")
 
     def ready(self):
-        uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
-        return bool(
-            self.corp
-            and self.cfg.get("DINGTALK_CLIENT_ID")
-            and self.cfg.get("DINGTALK_CLIENT_SECRET")
-            and uri.scheme == "https"
-            and uri.hostname
-            and uri.path == CALLBACK
-            and not uri.query
-            and not uri.fragment
-            and self.members
-        )
+        try:
+            redirect_origin = _callback_origin(self.cfg.get("DINGTALK_REDIRECT_URI"))
+            valid = bool(
+                self.corp
+                and _configured(self.cfg.get("DINGTALK_CLIENT_ID"))
+                and _configured(self.cfg.get("DINGTALK_CLIENT_SECRET"))
+                and _configured(self.cfg.get("DINGTALK_CORP_ID"))
+                and redirect_origin
+                and self.members
+            )
+            public_origin = _configured_origin(self.cfg)
+            if public_origin is not None:
+                valid = valid and redirect_origin == public_origin
+            else:
+                valid = False
+            return valid
+        except (TypeError, ValueError):
+            return False
 
     def member(self, uid):
         entry = self.members.get(uid)
@@ -543,9 +647,14 @@ class Hub:
             self.pending = {k: v for k, v in self.pending.items() if v["until"] > time.time()}
             if len(self.pending) >= 500:
                 raise Problem(429, "请稍后重试")
-            state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            state, nonce, proof = (
+                secrets.token_urlsafe(32),
+                secrets.token_urlsafe(32),
+                secrets.token_urlsafe(32),
+            )
             self.pending[state] = {
                 "proof": key(proof),
+                "nonce": nonce,
                 "until": time.time() + 300,
                 "status": "pending",
             }
@@ -557,18 +666,23 @@ class Hub:
                 "response_type": "code",
                 "prompt": "consent",
                 "state": state,
+                "nonce": nonce,
                 "corpId": self.corp,
             }
         )
         return {"authorizationUrl": LOGIN + "?" + query, "state": state, "proof": proof}
 
-    def callback(self, state, code):
+    def callback(self, state, code, error="", nonce=""):
         with self.changed:
             pair = self.pending.get(state)
             if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
                 raise Problem(400, "授权已失效，请返回 FOW 重试。")
+            if not nonce or not secrets.compare_digest(pair.get("nonce", ""), nonce):
+                raise Problem(400, "授权状态无效，请返回 FOW 重试。")
             pair["status"] = "exchanging"
         try:
+            if error:
+                raise Problem(400, "用户取消钉钉授权" if error == "access_denied" else "钉钉授权未完成")
             if not code:
                 raise Problem(400, "授权已取消")
             uid = ding_identity(self.cfg, code)
@@ -578,7 +692,7 @@ class Hub:
                 pair["status"] = "denied"
             if isinstance(exc, Problem):
                 raise
-            raise Problem(502, "钉钉换码失败，请检查应用权限或网络。") from None
+            raise Problem(502, "钉钉服务暂时不可用，请稍后重试") from None
         with self.changed:
             pair.update(status="ready", uid=uid)
         return "钉钉授权完成，请返回 Frame Our Work。"
@@ -2582,8 +2696,24 @@ def make_handler(hub, service=None, *, internal=None):
             if get and path in ("/ready", "/health/ready"):
                 return service.readiness() if service else {"ok": hub.ready(), "status": "ready" if hub.ready() else "not_ready"}
             if get and path == CALLBACK:
+                context = request_context(
+                    self.headers,
+                    self.client_address,
+                    hub.cfg,
+                    tls=isinstance(self.connection, ssl.SSLSocket),
+                )
+                if _enabled(hub.cfg.get("FOW_REQUIRE_HTTPS")) and context["scheme"] != "https":
+                    raise Problem(400, "钉钉回调必须通过 HTTPS 访问")
+                request_host = context["host"]
+                if context["port"] and ":" not in request_host.rsplit("]", 1)[-1]:
+                    request_host = f"{request_host}:{context['port']}"
+                if _origin_key(f"{context['scheme']}://{request_host}") != _configured_origin(hub.cfg):
+                    raise Problem(400, "invalid callback origin")
                 return hub.callback(
-                    q.get("state", [""])[0], q.get("authCode", q.get("code", [""]))[0]
+                    q.get("state", [""])[0],
+                    q.get("authCode", q.get("code", [""]))[0],
+                    q.get("error", [""])[0],
+                    q.get("nonce", [""])[0],
                 )
             if not get:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -2809,10 +2939,29 @@ def make_handler(hub, service=None, *, internal=None):
                 status, data = 200, self.handle_request()
             except Problem as exc:
                 status, data = exc.status, {"error": str(exc)}
+                logging.getLogger("fow.server").warning(
+                    "request failed method=%s path=%s status=%s error_type=%s",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                    type(exc).__name__,
+                )
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
                 status, data = 400, {"error": "提交格式无效"}
+                logging.getLogger("fow.server").warning(
+                    "request rejected method=%s path=%s status=%s error_type=invalid_input",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                )
             except Exception:
                 status, data = 500, {"error": "服务端处理失败"}
+                logging.getLogger("fow.server").exception(
+                    "request failed method=%s path=%s status=%s",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                )
             text = urlsplit(self.path).path == CALLBACK
             raw = (
                 data if isinstance(data, str) else data["error"] if text else canonical_json(data)

@@ -1,6 +1,6 @@
 ﻿# FOW 团队服务 · 内网试点
 
-所有路径以 IT 指定的部署根目录为准。使用 Python 3.12 标准库，仅启动团队 API，不加载桌面执行器。`config/tls.key`、`config/tls.crt` 为部署环境的 TLS 身份；私钥不得进入仓库或桌面包。桌面客户端通过外部 `FOW_SERVER_URL` 和可选 `FOW_SERVER_CA_FILE` 配置连接，并严格校验证书与主机名。服务默认拒绝匿名访问。旧实验快照不导入团队数据库。
+所有路径以 IT 指定的部署根目录为准。使用 Python 3.12 标准库，仅启动团队 API，不加载桌面执行器。Nginx 负责公网 TLS 终止，Hub 仅绑定 loopback HTTP；公网证书和私钥由 Nginx 部署管理，不进入仓库或桌面包。桌面客户端通过外部 `FOW_SERVER_URL` 和可选 `FOW_SERVER_CA_FILE` 配置连接，并严格校验证书与主机名。服务默认拒绝匿名访问。旧实验快照不导入团队数据库。
 
 ## 请 IT 办理
 
@@ -24,7 +24,7 @@
 
 ## Ubuntu first deployment
 
-The Hub is a TLS server on the private bind address from `config/.env`; it is not an HTTP server. There is no systemd unit in this release. The startup script runs only from the service root and now stops with an actionable message when `.env`, `tls.crt`, or `tls.key` is missing.
+The Hub is an HTTP service on the private loopback bind address from `config/.env`; Nginx is the only public TLS terminator. There is no systemd unit in this release. The startup script runs only from the service root and stops with an actionable message when `.env` or `members.json` is missing.
 
 1. Put the release checkout under an IT-managed root, for example `/srv/frame-our-work`, and run the following from that root:
 
@@ -35,7 +35,7 @@ install -m 600 config/.env.example config/.env
 install -m 600 config/members.json.example config/members.json
 ```
 
-2. Edit `config/.env` with the real `CorpId`, AppKey, AppSecret, and exact HTTPS callback. Keep `FOW_SERVER_HOST=127.0.0.1` and `FOW_SERVER_PORT=8080` when Nginx is on the same host. Install the Hub certificate and key as `config/tls.crt` and `config/tls.key`; the certificate SAN must match the hostname used by Nginx when it verifies the Hub upstream, and the key must be mode `600`.
+2. Edit `config/.env` with the real `CorpId`, AppKey, AppSecret, and exact HTTPS callback. Keep `FOW_SERVER_HOST=127.0.0.1`, `FOW_SERVER_PORT=8080`, `FOW_SERVER_TLS=false`, and `FOW_REQUIRE_HTTPS=true`.
 
 3. Replace the placeholder UnionId, CorpId, team, handle, and role in `config/members.json` with the administrator-verified values. The file is required for `dingtalkConfigured=true`; missing or empty members keep the service running but disable the login button.
 
@@ -44,16 +44,14 @@ install -m 600 config/members.json.example config/members.json
 ```bash
 bash scripts/start_server.sh > logs/server.log 2>&1 &
 curl --fail --silent --show-error \
-  --cacert /path/to/fow-hub-ca.pem \
-  --resolve fow.example.invalid:8080:127.0.0.1 \
-  https://fow.example.invalid:8080/health
+  http://127.0.0.1:8080/health
 ```
 
 The expected response is JSON with `ok: true`, `mode: "team"`, `authRequired: true`, and `dingtalkConfigured: true` after all deployment values are present. A `false` value for `dingtalkConfigured` means the Hub is reachable but its login configuration is incomplete; it is not an anonymous fallback.
 
 ## Nginx HTTPS gateway
 
-Use the checked-in `server/nginx/fow.conf.example` as the site template. Replace `fow.example.invalid` and the certificate paths before enabling it. The template redirects port 80 to 443 and proxies **all** paths to `https://127.0.0.1:8080`; do not proxy only the callback, because the desktop also needs `/health`, `/api/v1/auth/dingtalk/start`, `/api/v1/auth/dingtalk/finish`, session, and sync paths. `proxy_ssl_verify` remains enabled, and `proxy_ssl_trusted_certificate` must contain the CA that signed `config/tls.crt`. Its access-log format uses `$uri` instead of `$request`, so OAuth query parameters are not written to the access log.
+Use the checked-in `server/nginx/fow.conf.example` as the site template. It redirects port 80 to 443 and proxies **all** paths to `http://127.0.0.1:8080`; do not proxy only the callback, because the desktop also needs `/health`, `/api/v1/auth/dingtalk/start`, `/api/v1/auth/dingtalk/finish`, session, and sync paths. Its access-log format uses `$uri` instead of `$request`, so OAuth query parameters are not written to the access log.
 
 ```bash
 install -m 644 server/nginx/fow.conf.example /etc/nginx/sites-available/frame-our-work
@@ -62,14 +60,14 @@ nginx -t
 systemctl reload nginx
 ```
 
-The public certificate on Nginx and the Hub certificate may be different. In either case, the Hub certificate must be trusted by Nginx and contain the value used by `proxy_ssl_name`; never change the upstream to `http://` or disable upstream certificate verification.
+Nginx owns the public certificate and the Hub remains loopback-only. Do not bind the Hub to a public address or add an HTTP public listener.
 
 ## Desktop configuration and OAuth order
 
 The desktop defaults to DingTalk login and `https://fow.frame.infiscale.cn`; it stores the selected mode and endpoint in `%LOCALAPPDATA%\FrameOurWork\client_config.json`. Configure the exact HTTPS origin (no path or query) and, when the company CA is not in the operating system trust store, its CA file:
 
 ```powershell
-$env:FOW_SERVER_URL = "https://fow.example.invalid"
+$env:FOW_SERVER_URL = "https://fow.frame.infiscale.cn"
 $env:FOW_SERVER_CA_FILE = "C:\ProgramData\FrameOurWork\fow-hub-ca.pem"
 python fow_app.py --login-mode dingtalk --browser
 ```
@@ -83,7 +81,7 @@ For a clean acceptance, verify the public endpoint with a strict client before o
 ```bash
 curl --fail --silent --show-error --max-redirs 0 \
   --cacert /path/to/public-or-company-ca.pem \
-  https://fow.example.invalid/health
+  https://fow.frame.infiscale.cn/health
 ```
 
 ## Run observability API
