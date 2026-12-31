@@ -354,28 +354,28 @@ class Hub:
                 self.db.execute(f"ALTER TABLE fow_trusted_executions ADD COLUMN {name} {definition}")
 
     def ready(self):
-        uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
-        valid = bool(
-            self.corp
-            and _configured(self.cfg.get("DINGTALK_CLIENT_ID"))
-            and _configured(self.cfg.get("DINGTALK_CLIENT_SECRET"))
-            and _configured(self.cfg.get("DINGTALK_CORP_ID"))
-            and uri.scheme == "https"
-            and uri.hostname
-            and uri.path == CALLBACK
-            and not uri.query
-            and not uri.fragment
-            and self.members
-        )
-        public = urlsplit(self.cfg.get("FOW_PUBLIC_ORIGIN", ""))
-        if self.cfg.get("FOW_PUBLIC_ORIGIN"):
-            try:
+        try:
+            uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
+            valid = bool(
+                self.corp
+                and _configured(self.cfg.get("DINGTALK_CLIENT_ID"))
+                and _configured(self.cfg.get("DINGTALK_CLIENT_SECRET"))
+                and _configured(self.cfg.get("DINGTALK_CORP_ID"))
+                and uri.scheme == "https"
+                and uri.hostname
+                and uri.path == CALLBACK
+                and not uri.query
+                and not uri.fragment
+                and self.members
+            )
+            public = urlsplit(self.cfg.get("FOW_PUBLIC_ORIGIN", ""))
+            if self.cfg.get("FOW_PUBLIC_ORIGIN"):
                 valid = valid and public.scheme == "https" and public.hostname and not public.path.rstrip("/")
                 valid = valid and not public.username and not public.password and not public.query and not public.fragment
                 valid = valid and (uri.scheme, uri.hostname, uri.port) == (public.scheme, public.hostname, public.port)
-            except ValueError:
-                return False
-        return valid
+            return valid
+        except ValueError:
+            return False
 
     def member(self, uid):
         entry = self.members.get(uid)
@@ -618,7 +618,7 @@ class Hub:
             pair = self.pending.get(state)
             if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
                 raise Problem(400, "授权已失效，请返回 FOW 重试。")
-            if nonce and not secrets.compare_digest(pair.get("nonce", ""), nonce):
+            if not nonce or not secrets.compare_digest(pair.get("nonce", ""), nonce):
                 raise Problem(400, "授权状态无效，请返回 FOW 重试。")
             pair["status"] = "exchanging"
         try:

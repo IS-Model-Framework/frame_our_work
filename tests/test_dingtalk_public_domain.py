@@ -65,6 +65,18 @@ def test_public_redirect_uri_is_exact_https_origin(tmp_path):
         hub.db.close()
 
 
+def test_malformed_redirect_uri_is_not_ready_or_raised(tmp_path):
+    hub = make_hub(tmp_path)
+    try:
+        hub.cfg["DINGTALK_REDIRECT_URI"] = "https://["
+        assert not hub.ready()
+        with pytest.raises(Problem) as exc:
+            hub.start()
+        assert exc.value.status == 503
+    finally:
+        hub.db.close()
+
+
 def test_oauth_success_session_logout_and_no_cookie(tmp_path, monkeypatch):
     hub = make_hub(tmp_path)
     monkeypatch.setattr(fow_server, "ding_identity", lambda cfg, code: "uid-1")
@@ -112,12 +124,16 @@ def test_cancel_missing_code_expired_and_replayed_callbacks(tmp_path, monkeypatc
         with pytest.raises(Problem) as exc:
             hub.callback(missing["state"], "")
         assert exc.value.status == 400
+        missing_nonce = hub.start()
+        with pytest.raises(Problem) as exc:
+            hub.callback(missing_nonce["state"], "code")
+        assert exc.value.status == 400
         nonce_mismatch = hub.start()
         with pytest.raises(Problem) as exc:
             hub.callback(nonce_mismatch["state"], "code", nonce="wrong-nonce")
         assert exc.value.status == 400
         replay = hub.start()
-        hub.callback(replay["state"], "code")
+        hub.callback(replay["state"], "code", nonce=hub.pending[replay["state"]]["nonce"])
         with pytest.raises(Problem) as exc:
             hub.callback(replay["state"], "code")
         assert exc.value.status == 400
@@ -144,7 +160,8 @@ def test_callback_rejects_plain_http_and_hides_upstream_details(tmp_path, monkey
         status, body, _ = call(conn, "GET", callback)
         assert status == 400 and "code" not in body
         _, pair, _ = call(conn, "POST", "/api/v1/auth/dingtalk/start", {})
-        upstream_callback = f"{fow_server.CALLBACK}?state={pair['state']}&authCode=code"
+        nonce = hub.pending[pair["state"]]["nonce"]
+        upstream_callback = f"{fow_server.CALLBACK}?state={pair['state']}&nonce={nonce}&authCode=code"
         status, body, _ = call(conn, "GET", upstream_callback, headers={"X-Forwarded-Proto": "https"})
         assert status == 502 and "code" not in body
     finally:
