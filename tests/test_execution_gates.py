@@ -109,4 +109,3 @@ def test_blocked_work_can_reenter_only_with_new_environment_observation():
     state = gate.observe({"status": "ready", "revision": "r2"}, evidence_id="obs-2", environment_digest="env-v2", actor="alice")
     assert state.stage == GateStage.OBSERVE
     assert state.evidence_id == "obs-2"
-

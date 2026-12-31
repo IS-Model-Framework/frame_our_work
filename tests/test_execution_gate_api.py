@@ -157,4 +157,3 @@ def test_execution_gate_projection_survives_restart(tmp_path):
         assert projected["executionGate"]["audit"][-1]["toStage"] == "suggest"
     finally:
         store.close()
-

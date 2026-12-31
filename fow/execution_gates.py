@@ -477,4 +477,3 @@ class ExecutionGate:
         apply(self.state.rollback)
         self._audit("rollback", GateStage.ROLLED_BACK, actor=actor, authority=authority, detail={"rollback": self.state.rollback.to_dict()})
         return self.state
-
