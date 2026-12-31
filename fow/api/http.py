@@ -18,6 +18,7 @@ from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
 from ..execution_gates import ExecutionGate, GateState, RollbackPlan
 from ..executor import LocalExecutor
+from ..hot_loading import HotLoadRegistry
 from ..memory_refresh import (
     DEFAULT_TICK_INTERVAL_SECONDS,
     LocalMemoryRefreshRuntime,
@@ -77,6 +78,7 @@ class FowApi:
         self.model = model
         self.actor = actor
         self.authority = authority
+        self._hot_load = HotLoadRegistry(store, team_id=team_id, actor=actor)
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
         self.regression = regression.Regression(store)
@@ -107,6 +109,11 @@ class FowApi:
     @property
     def memory_refresh_runtime(self) -> LocalMemoryRefreshRuntime | None:
         return self._memory_refresh_runtime
+
+    @property
+    def hot_load(self) -> HotLoadRegistry | None:
+        """Keep lightweight test adapters compatible with ``FowApi.__new__``."""
+        return getattr(self, "_hot_load", None)
 
     @memory_refresh_runtime.setter
     def memory_refresh_runtime(self, runtime: LocalMemoryRefreshRuntime | None) -> None:
@@ -434,6 +441,43 @@ class FowApi:
                 )
         if route and route[0] == "runs" and len(route) >= 2 and route[1].startswith("prun_"):
             return self._route(method, ["persistent-runs", *route[1:]], data, query)
+        if route == ["hot-load", "proposals"] and method == "GET":
+            return 200, {"proposals": self.hot_load.proposals()}
+        if route == ["hot-load"]:
+            if method == "GET":
+                return 200, {"active": self.hot_load.active(), "proposals": self.hot_load.proposals()}
+            if method == "POST":
+                result = self.hot_load.register(
+                    data.get("resourceId", data.get("resource_id")),
+                    data.get("kind"),
+                    data.get("version", data.get("versionId")),
+                    data.get("payload", data.get("content")),
+                    checksum=data.get("checksum"),
+                    schema_version=data.get("schemaVersion", data.get("schema_version", "1")),
+                    compatibility=data.get("compatibility"),
+                    activate=bool(data.get("activate", False)),
+                    propose=bool(data.get("propose", False)),
+                    reason=data.get("reason", ""),
+                )
+                return (202 if result.get("proposal") else 201), result
+        if len(route) >= 2 and route[0] == "hot-load":
+            resource_id = route[1]
+            if len(route) == 2 and method == "GET":
+                return 200, {
+                    "resourceId": resource_id,
+                    "active": self.hot_load.active(resource_id),
+                    "versions": self.hot_load.versions(resource_id),
+                    "proposals": self.hot_load.proposals(resource_id),
+                    "audit": self.hot_load.audit(resource_id),
+                }
+            if len(route) == 3 and route[2] == "activate" and method == "POST":
+                return 200, self.hot_load.activate(resource_id, data.get("version", data.get("versionId")))
+            if len(route) == 3 and route[2] == "rollback" and method == "POST":
+                return 200, self.hot_load.rollback(resource_id, data.get("version", data.get("versionId")))
+            if len(route) == 3 and route[2] == "approve" and method == "POST":
+                return 200, self.hot_load.approve(resource_id, data.get("proposalId", data.get("proposal_id")))
+            if len(route) == 3 and route[2] == "audit" and method == "GET":
+                return 200, {"resourceId": resource_id, "events": self.hot_load.audit(resource_id)}
         if route == ["bots"]:
             if method == "GET":
                 return 200, self._get_bots(query)
@@ -566,7 +610,7 @@ class FowApi:
                 return 201, self._save_template_version(data)
             if method == "GET":
                 with self.store.read():
-                    catalog = templates.catalog() + [
+                    catalog = templates.catalog(self.hot_load) + [
                         json.loads(row[0])
                         for row in self.store._conn.execute(
                             "SELECT content FROM compositions WHERE team_id=? ORDER BY version DESC",
@@ -580,7 +624,7 @@ class FowApi:
                     **bots.http_payload(),
                     "regression": self.regression.describe(),
                     "graphs": {
-                        p: templates.template(p)
+                        p: templates.template(p, hot_load=self.hot_load)
                         for p in [
                             PROFILE,
                             *regression.PROFILES,
@@ -593,7 +637,7 @@ class FowApi:
             with self.store.write() if method == "POST" else self.store.read():
                 if method == "POST":
                     templates.maintain(self.store, self.team_id, data)
-                return 200, {"assets": templates.library(self.store, self.team_id)}
+                return 200, {"assets": templates.library(self.store, self.team_id, self.hot_load)}
         if method == "GET" and route == ["flex"]:
             from ..packed.bridge import desktop_prefix
 
@@ -647,7 +691,7 @@ class FowApi:
                 if route == ["overview"]:
                     local = self.store.overview(self.team_id) | {
                         "runningId": self.executor.active,
-                        "assets": templates.library(self.store, self.team_id),
+                        "assets": templates.library(self.store, self.team_id, self.hot_load),
                         "operations": self._operations(
                             self.store.list_works(self.team_id), self.executor.active
                         ),
@@ -797,7 +841,7 @@ class FowApi:
                     "SELECT MAX(version) FROM compositions WHERE team_id=? AND profile=?",
                     (self.team_id, profile),
                 ).fetchone()[0]
-                version = max(templates.template(profile)["version"], latest or 0) + 1
+                version = max(templates.template(profile, hot_load=self.hot_load)["version"], latest or 0) + 1
                 entry = dict(
                     profile=profile,
                     graph=dict(graph, version=version),
@@ -816,13 +860,15 @@ class FowApi:
                 if not draft or draft["digest"] != data.get("digest"):
                     raise StoreError("请打开最新草稿后再添加节点。")
                 return 200, templates.suggest(
-                    self.store, self.team_id, draft["preview"], data["nodeId"]
+                    self.store, self.team_id, draft["preview"], data["nodeId"], self.hot_load
                 )
         if method == "GET" and action.startswith("handoff/") and work["contract"]:
             key = route[-1]
             if not workflow.stage_of(work["contract"], key):
                 raise StoreError("没有这个阶段的交接记录。")
-            return 200, workflow.handoff(work, key)
+            return 200, workflow.handoff(
+                work, key, policy=self.hot_load.active_payload("global-policy", kind="policy")
+            )
         if method == "GET" and action == "manifest":
             return 200, {
                 "format": "fow-local-run-v1",
@@ -1034,7 +1080,9 @@ class FowApi:
                 preset["baseBranch"] = data["baseBranch"]
         stage_versions = data.get("stageVersions") or None
         choices = data.get("choices") or None
-        graph = templates.template(profile, tests, choices, stage_versions=stage_versions)
+        graph = templates.template(
+            profile, tests, choices, stage_versions=stage_versions, hot_load=self.hot_load
+        )
         if stage_versions:
             preset["stageVersions"] = stage_versions
         if choices:
@@ -1042,7 +1090,7 @@ class FowApi:
         with self.store.write():
             node_id = data.get("nodeId") or None
             if node_id:
-                assets = templates.library(self.store, self.team_id)
+                assets = templates.library(self.store, self.team_id, self.hot_load)
                 node = next(
                     (
                         a
@@ -1076,7 +1124,7 @@ class FowApi:
                 "SELECT MAX(version) FROM compositions WHERE team_id=? AND profile=?",
                 (self.team_id, profile),
             ).fetchone()[0]
-            version = max(templates.template(profile)["version"], latest or 0) + 1
+            version = max(templates.template(profile, hot_load=self.hot_load)["version"], latest or 0) + 1
             entry = dict(
                 profile=profile,
                 graph=dict(graph, version=version),
@@ -1105,6 +1153,9 @@ class FowApi:
         return self.store.save_draft(work["work_id"], spec, contract)
 
     def _preview(self, work, data):
+        active_config = self.hot_load.active_payload("config:workflow", kind="config")
+        if isinstance(active_config, dict):
+            data = {**active_config, **data}
         profile = data["profile"]
         if profile == proton.PROFILE:
             return proton.preview(self.store, work, data)
@@ -1171,6 +1222,7 @@ class FowApi:
             pinned=next((s["attachedNode"] for s in saved["stages"] if s.get("attachedNode")), None)
             if saved
             else None,
+            hot_load=self.hot_load,
         )
         if saved:
             actual = bound.budget["graph"]
@@ -1433,7 +1485,7 @@ class FowApi:
     def _list_bots(self) -> list[dict[str, Any]]:
         with self.store.read():
             works = self.store.list_works(self.team_id)
-            assets = templates.library(self.store, self.team_id)
+            assets = templates.library(self.store, self.team_id, self.hot_load)
             metrics_map = self._bot_runtime_metrics(works)
         custom_rows = self._query_v2_bot_rows(ascending=True)
         default_stats = {
@@ -1474,7 +1526,7 @@ class FowApi:
         seen_ids: set[tuple[str, int]] = set()
 
         # 1. Built-in Bots synthesized from workflow catalog
-        for entry in templates.catalog():
+        for entry in templates.catalog(self.hot_load):
             prof = entry["profile"]
             domain = self._domain_for_profile(prof)
             prefix = (
@@ -2603,7 +2655,7 @@ class FowApi:
                 (self.team_id, profile),
             ).fetchone()[0]
             base_ver = (
-                templates.template(profile)["version"]
+                    templates.template(profile, hot_load=self.hot_load)["version"]
                 if profile in (*regression.PROFILES, PROFILE)
                 else 0
             )
@@ -2648,7 +2700,9 @@ class FowApi:
             if profile == regression.PROFILE
             else "local"
         )
-        graph = (spec.get("budget") or {}).get("graph") or templates.template(profile)
+        graph = (spec.get("budget") or {}).get("graph") or templates.template(
+            profile, hot_load=self.hot_load
+        )
         members: list[dict[str, Any]] = []
         seen: set[str] = set()
         for stage in graph.get("stages", []):

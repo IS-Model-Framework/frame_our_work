@@ -21,6 +21,26 @@ LOCAL = [
     ("archive", "确认归档", "人工确认配置"),
 ]
 
+_SKILL_PROTECTED_FIELDS = frozenset(
+    {
+        "id",
+        "version",
+        "kind",
+        "retired",
+        "workId",
+        "work_id",
+        "scope",
+        "profile",
+        "revision",
+        "proof",
+        "verified",
+        "createdAt",
+        "created_at",
+        "filename",
+        "skill",
+    }
+)
+
 
 def _local_graph():
     stages = []
@@ -49,31 +69,44 @@ def _local_graph():
     ))
 
 
-def template(profile, tests=(), choices=None, *, stage_versions=None):
+def template(profile, tests=(), choices=None, *, stage_versions=None, hot_load=None):
+    """Build the selected workflow graph, applying only an active local version."""
     if profile == regression.FRAMEWORK:
-        return workflow.graph(
+        graph = workflow.graph(
             True,
             tests or regression.SUITES["compat"],
             choices,
             compat=True,
             stage_versions=stage_versions,
         )
-    if profile in (PROFILE, regression.PROFILE):
-        return workflow.graph(
+    elif profile in (PROFILE, regression.PROFILE):
+        graph = workflow.graph(
             profile == regression.PROFILE,
             tests or regression.SUITES["acceptance"],
             choices,
             stage_versions=stage_versions,
         )
-    return _local_graph()
+    else:
+        graph = _local_graph()
+    if hot_load is None:
+        return graph
+    payload = hot_load.active_payload(f"workflow:{profile}", kind="workflow")
+    if payload is None:
+        return graph
+    candidate = payload.get("graph", payload) if isinstance(payload, dict) else None
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("stages"), list):
+        raise StoreError("active workflow hot-load has an invalid graph")
+    if candidate.get("profile", profile) != profile:
+        raise StoreError("active workflow hot-load profile does not match")
+    return candidate
 
 
-def catalog():
+def catalog(hot_load=None):
     """Return the three supported business compositions for stage pickers."""
     return [
-        {"profile": PROFILE, "graph": template(PROFILE)},
-        {"profile": regression.PROFILE, "graph": template(regression.PROFILE)},
-        {"profile": regression.FRAMEWORK, "graph": template(regression.FRAMEWORK)},
+        {"profile": PROFILE, "graph": template(PROFILE, hot_load=hot_load)},
+        {"profile": regression.PROFILE, "graph": template(regression.PROFILE, hot_load=hot_load)},
+        {"profile": regression.FRAMEWORK, "graph": template(regression.FRAMEWORK, hot_load=hot_load)},
     ]
 
 
@@ -94,12 +127,12 @@ def _asset_stage(profile, requested):
     return requested
 
 
-def suggest(store, team, contract_dict, asset_id):
+def suggest(store, team, contract_dict, asset_id, hot_load=None):
     """Suggest compatible draft placements; never mutates a graph or executes a node."""
     if not isinstance(contract_dict, dict) or not asset_id:
         raise StoreError("需要合同和资产。")
     asset = next(
-        (a for a in library(store, team) if a["id"] == asset_id and a["kind"] == "node"),
+        (a for a in library(store, team, hot_load) if a["id"] == asset_id and a["kind"] == "node"),
         None,
     )
     if (
@@ -137,13 +170,47 @@ def scope(c):
     )
 
 
-def library(store, team):
-    return [
-        dict(json.loads(row["content"]), retired=bool(row["retired"]))
-        for row in store._conn.execute(
-            "SELECT * FROM assets WHERE team_id=? ORDER BY rowid DESC", (team,)
-        )
-    ]
+def library(store, team, hot_load=None):
+    with store.read():
+        assets = [
+            dict(json.loads(row["content"]), retired=bool(row["retired"]))
+            for row in store._conn.execute(
+                "SELECT * FROM assets WHERE team_id=? ORDER BY rowid DESC", (team,)
+            )
+        ]
+        if hot_load is None:
+            return assets
+        by_id = {asset["id"]: asset for asset in assets}
+        for record in hot_load.active_payloads(kind="skill"):
+            payload = record["payload"]
+            if not isinstance(payload, dict):
+                raise StoreError("active skill hot-load must be an object")
+            asset_id = record["resourceId"].removeprefix("skill:").strip()
+            if not asset_id:
+                raise StoreError("active skill hot-load is missing an id")
+            overlay = {
+                key: value
+                for key, value in payload.items()
+                if key not in _SKILL_PROTECTED_FIELDS
+            }
+            current = by_id.get(asset_id)
+            if current is not None:
+                current.update(overlay)
+                current["retired"] = False
+                continue
+            item = {
+                "id": asset_id,
+                "version": int(record["version"]) if str(record["version"]).isdigit() else 1,
+                "kind": "skill",
+                "title": str(payload.get("title") or asset_id),
+                "module": str(payload.get("module") or "hot-load"),
+                "text": str(payload.get("text") or ""),
+                "retired": False,
+                **overlay,
+            }
+            assets.insert(0, item)
+            by_id[asset_id] = item
+        return assets
 
 
 def source(work):
@@ -264,6 +331,7 @@ def bind(
     stage_versions=None,
     node_stage=None,
     pinned=None,
+    hot_load=None,
 ):
     profile = contract.execution_profile_id
     graph = template(
@@ -271,6 +339,7 @@ def bind(
         contract.workload.get("tests"),
         choices,
         stage_versions=stage_versions,
+        hot_load=hot_load,
     )
     budget = {**contract.budget, "graph": graph}
     if advisors:
@@ -284,10 +353,10 @@ def bind(
     if node_stage is not None and not asset_id:
         raise StoreError("请先选择经验节点。")
     if asset_id:
-        suggestion = suggest(store, w["team_id"], contract.to_dict(), asset_id)
+        suggestion = suggest(store, w["team_id"], contract.to_dict(), asset_id, hot_load)
         if node_stage is not None and node_stage not in suggestion["options"]:
             raise StoreError("该节点不能在指定阶段执行。")
-        assets = library(store, w["team_id"])
+        assets = library(store, w["team_id"], hot_load)
         node = next(
             (
                 a
