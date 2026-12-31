@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from .client_config import FowClientConfig, config_path, load_client_config
 from .remote import DesktopTeam, RemoteSyncClient
+from .skypilot_access import dev_dashboard_response
 
 
 class DesktopRuntime:
@@ -71,7 +72,7 @@ class DesktopRuntime:
         self._apply(load_client_config(self.config_file))
         return self.config_payload()
 
-    def dispatch(self, method, path, body):
+    def dispatch(self, method, path, body, *, token=None):
         route = urlsplit(path).path.rstrip("/")
         if route == "/api/v2/app/update" and method == "GET":
             from .update import update_status
@@ -85,6 +86,8 @@ class DesktopRuntime:
                     return 200, self.configure(body)
                 except (OSError, ValueError) as exc:
                     return 400, {"error": str(exc)}
+        if self.config.login_mode == "local" and route == "/api/v2/skypilot/dashboard":
+            return dev_dashboard_response(token, getattr(self, "dev_sessions", {}))
         active = self.team or self.local_api
         status, payload = active.dispatch(method, path, body)
         if route == "/api/v2/server/session":

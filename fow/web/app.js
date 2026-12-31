@@ -266,6 +266,8 @@ async function api(path, body) {
       upstreamStatus: data.upstreamStatus ?? data.upstream_status ?? null,
       devAvailable: data.devAvailable,
       diagnostic: data.diagnostic,
+      blockedReason: data.blockedReason,
+      reason: data.reason,
       login_mode: data.login_mode,
       server_url: data.server_url,
     });

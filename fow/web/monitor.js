@@ -958,9 +958,14 @@ function renderMonitorArtifactsIndex(w, selectedRun = null) {
 }
 
 const skyPanelActive = () => ui.view === "monitor" && ui.monitorPanel === "skypilot";
-const skyScope = (p = ui.team?.principal) =>
+const skyPrincipal = () =>
+  ui.serverSession?.login_mode === "local"
+    ? ui.serverSession?.principal
+    : ui.team?.principal || ui.serverSession?.principal;
+const skyScope = (p = skyPrincipal()) =>
   JSON.stringify([
     ui.devMode, ui.serverSession?.configured, ui.serverSession?.authenticated,
+    ui.serverSession?.login_mode,
     p?.corpId, p?.teamId, p?.team, p?.member, p?.handle, p?.role, p?.permissions,
   ]);
 
@@ -981,10 +986,10 @@ function clearSkyDashboard() {
   ui.skyDashboard = null;
 }
 
-function blockSkyDashboard(reason) {
+function blockSkyDashboard(reason, blockedReason = reason) {
   clearSkyDashboard();
   if (!skyPanelActive()) return;
-  ui.skyDashboard = { scope: skyScope(), reason };
+  ui.skyDashboard = { scope: skyScope(), reason, blockedReason };
   render();
   if (document.activeElement === document.body) $(".sky-panel [role=status]")?.focus();
 }
@@ -993,9 +998,10 @@ async function loadSkyDashboard(target = null) {
   const previous = ui.skyDashboard;
   clearSkyDashboard();
   if (!skyPanelActive()) return;
-  if (ui.devMode || !ui.serverSession?.configured) return blockSkyDashboard("server_only");
-  if (!ui.serverSession.authenticated || !ui.team?.principal || ui.busyScopes.has("signout")) {
-    return blockSkyDashboard("login");
+  if (!ui.serverSession?.configured) return blockSkyDashboard("server_only", "sky_pilot_unconfigured");
+  const principal = skyPrincipal();
+  if (!ui.serverSession?.authenticated || !principal || ui.busyScopes.has("signout")) {
+    return blockSkyDashboard("login", "fow_session_required");
   }
 
   const state = { scope: skyScope(), pending: true };
@@ -1005,15 +1011,19 @@ async function loadSkyDashboard(target = null) {
   try {
     const data = await api("/skypilot/dashboard");
     if (!current()) return;
-    if (data?.configured === false) return blockSkyDashboard(data.reason || "missing");
+    if (data?.configured === false) {
+      return blockSkyDashboard(data.reason || "missing", data.blockedReason || data.reason || "missing");
+    }
     const url = data?.configured === true && skyTarget(data.url);
-    if (!url) return blockSkyDashboard("invalid");
-    if (url.protocol !== "https:") return blockSkyDashboard("insecure");
+    if (!url) return blockSkyDashboard("invalid", data?.blockedReason || "invalid_dashboard_url");
+    if (url.protocol !== "https:") return blockSkyDashboard("insecure", "insecure_dashboard_url");
 
     const session = await api("/server/session");
     if (!current()) return;
-    if (!session.configured || !session.authenticated) return blockSkyDashboard("login");
-    if (!session.principal || skyScope(session.principal) !== state.scope) return blockSkyDashboard("changed");
+    if (!session.authenticated) return blockSkyDashboard("login", "fow_session_required");
+    if (!session.principal || skyScope(session.principal) !== state.scope) {
+      return blockSkyDashboard("changed", "session_changed");
+    }
     state.pending = false;
     if (target && previous?.scope === state.scope && !previous.pending && !previous.reason) {
       if (target === "_blank" && !navigator.userActivation?.isActive) {
@@ -1031,7 +1041,8 @@ async function loadSkyDashboard(target = null) {
     if (target && document.activeElement === document.body) $(".sky-open")?.focus();
   } catch (error) {
     if (!current()) return;
-    blockSkyDashboard(error.status === 401 ? "login" : error.status === 403 ? "forbidden" : "unavailable");
+    const reason = error.status === 401 ? "login" : error.status === 403 ? "forbidden" : "unavailable";
+    blockSkyDashboard(reason, error.blockedReason || error.reason || reason);
   }
 }
 
@@ -1058,7 +1069,7 @@ function skyPilotDashboardPanel() {
       unavailable: ["无法核验 SkyPilot 访问权限", "请检查团队服务器连接后点击“刷新监控”。"],
     };
     const [title, detail] = Object.hasOwn(messages, info.reason) ? messages[info.reason] : messages.unavailable;
-    return `<section class="compare-section sky-panel"><div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">只读入口</span></div><div class="await" role="status" tabindex="-1"><h3>${title}</h3><p>${detail}</p></div></section>`;
+    return `<section class="compare-section sky-panel"><div class="sky-panel-title"><h2>${icon("monitor")}SkyPilot TPU</h2><span class="meta-chip">只读入口</span></div><div class="await" role="status" tabindex="-1" data-blocked-reason="${esc(info.blockedReason || info.reason)}"><h3>${title}</h3><p>${detail}</p><small>blockedReason: <code>${esc(info.blockedReason || info.reason)}</code></small></div></section>`;
   }
   const fallback = info.notice && !window.chrome?.webview
     ? `<button type="button" data-action="open-sky-here">重新核验并在当前页打开</button>` : "";
