@@ -1406,15 +1406,12 @@ async function startWorkspace() {
       return;
     }
     document.body.classList.remove("sign-in");
-    const [health, models, flex, templatesData, overview, botsRes, actRes, cmpRes, update] = await Promise.all([
+    const [health, models, flex, templatesData, overview, update] = await Promise.all([
       api("/health"),
       api("/models"),
       api("/flex"),
       api("/templates"),
       api("/overview"),
-      api("/bots").catch(() => ({ bots: [] })),
-      api("/bots/activity").catch(() => null),
-      api("/runs/compare").catch(() => null),
       api("/app/update").catch((e) => ({ available: false, error: e.message })),
     ]);
     ui.model = health.model;
@@ -1423,12 +1420,6 @@ async function startWorkspace() {
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
-    ui.botCapabilities = botsRes?.capabilities || null;
-    ui.bots = typeof normalizeBotList === "function" ? normalizeBotList(botsRes?.bots || []) : (botsRes?.bots || []);
-    ui.botsLoaded = true;
-    ui.botActivity = actRes;
-    ui.compareData = cmpRes;
-    ui.monitorLoaded = Boolean(cmpRes);
     applyOverview(overview);
     if (ui.view === "projects" && typeof loadProjectsData === "function" && ui.team && !ui.devMode) {
       await loadProjectsData({ silentRender: true }).catch(() => {});
