@@ -2,6 +2,7 @@
 
 from .bots import BotCatalog, BotEvent, builtin_catalog, pallaskernels_bot
 from .domain import BotDefinition, BotTemplateInstance, RunBot, TrialStatus, WorkStatus
+from .execution_gates import ExecutionGate, GateError, GateStage, RollbackPlan
 from .store import FowStore
 
 __version__ = "0.13.3"
@@ -13,6 +14,10 @@ __all__ = [
     "BotEvent",
     "BotTemplateInstance",
     "FowStore",
+    "ExecutionGate",
+    "GateError",
+    "GateStage",
+    "RollbackPlan",
     "RunBot",
     "builtin_catalog",
     "pallaskernels_bot",
