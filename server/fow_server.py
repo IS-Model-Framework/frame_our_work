@@ -1387,6 +1387,70 @@ class Hub:
             raise Problem(404, "project not found")
         return self._project_dto(row)
 
+    def project_overview(self, token, project_id):
+        """Return only project-owned records; local FOW development records never enter this view."""
+        p = self._team_principal(token)
+        project_row = self.db.execute(
+            "SELECT * FROM fow_projects WHERE corp=? AND team=? AND project_id=?",
+            (self.corp, p["team"], project_id),
+        ).fetchone()
+        if not project_row:
+            raise Problem(404, "project not found")
+
+        project = self._project_dto(project_row)
+        metadata = project["metadata"]
+        tasks = self.db.execute(
+            "SELECT * FROM fow_tasks WHERE corp=? AND team=? AND project_id=? ORDER BY updated_at DESC",
+            (self.corp, p["team"], project_id),
+        ).fetchall()
+        run_rows = self.db.execute(
+            """SELECT i.run_id,i.task_id,i.case_id,i.attempt_id,i.updated,r.content
+               FROM fow_run_index i
+               LEFT JOIN run_runs r ON r.corp=i.corp AND r.team=i.team AND r.run_id=i.run_id
+               WHERE i.corp=? AND i.team=? AND i.project_id=?
+               ORDER BY i.updated DESC""",
+            (self.corp, p["team"], project_id),
+        ).fetchall()
+
+        def metadata_list(*keys):
+            for key in keys:
+                value = metadata.get(key)
+                if isinstance(value, list):
+                    return value
+            return []
+
+        runs = []
+        for row in run_rows:
+            record = {
+                "runId": row["run_id"],
+                "taskId": row["task_id"],
+                "caseId": row["case_id"],
+                "attemptId": row["attempt_id"],
+                "updatedAt": row["updated"],
+            }
+            if row["content"]:
+                payload = json.loads(row["content"])
+                if isinstance(payload, dict):
+                    for key in ("title", "status", "owner", "evidence", "artifacts", "nextActions", "needsHuman"):
+                        if key in payload:
+                            record[key] = payload[key]
+            runs.append(record)
+
+        return {
+            "scope": "project",
+            "project": project,
+            "supportedFeatureStatuses": ["planned", "in_progress", "blocked", "verified", "released"],
+            "features": metadata_list("features"),
+            "backlog": metadata_list("backlog", "backlogItems"),
+            "evidence": metadata_list("evidence"),
+            "artifacts": metadata_list("artifacts"),
+            "nextActions": metadata_list("nextActions", "next_actions"),
+            "owner": metadata.get("owner"),
+            "needsHuman": metadata.get("needsHuman", metadata.get("needs_human", [])),
+            "tasks": [self._task_dto(row) for row in tasks],
+            "runs": runs,
+        }
+
     def update_project(self, token, project_id, body):
         p = self._team_principal(token, "edit")
         if not isinstance(body, dict):
@@ -1541,7 +1605,7 @@ class Hub:
         data.update(payload or {})
         project_id = str(data.get("projectId") or data.get("project_id") or "").strip() or None
         task_id = str(data.get("taskId") or data.get("task_id") or "").strip() or None
-        parent_ok = True
+        parent_ok = bool(project_id or task_id)
         if project_id:
             parent_ok = bool(self.db.execute(
                 "SELECT 1 FROM fow_projects WHERE corp=? AND team=? AND project_id=?",
@@ -1553,6 +1617,8 @@ class Hub:
                 (self.corp, principal["team"], task_id),
             ).fetchone()
             parent_ok = bool(task) and parent_ok and (not project_id or task["project_id"] == project_id)
+        case_id = str(data.get("caseId") or data.get("case_id") or "").strip() or None
+        attempt_id = str(data.get("attemptId") or data.get("attempt_id") or "").strip() or None
         with self.changed, self.db:
             self.db.execute(
                 """INSERT INTO fow_run_index(corp,team,project_id,task_id,run_id,case_id,attempt_id,updated)
@@ -1563,8 +1629,8 @@ class Hub:
                     case_id=COALESCE(excluded.case_id,fow_run_index.case_id),
                     attempt_id=COALESCE(excluded.attempt_id,fow_run_index.attempt_id),
                     updated=excluded.updated""",
-                (self.corp, principal["team"], data.get("projectId"), data.get("taskId"), run_id,
-                 data.get("caseId"), data.get("attemptId"), utc_now()),
+                (self.corp, principal["team"], project_id, task_id, run_id,
+                 case_id, attempt_id, utc_now()),
             )
             if not parent_ok:
                 self.db.execute(
@@ -2585,6 +2651,8 @@ def make_handler(hub, service=None, *, internal=None):
                 return hub.list_projects(token) if get else hub.create_project(token, body)
             if path.startswith("/api/v2/projects/"):
                 parts = path.split("/")
+                if len(parts) == 6 and parts[5] == "overview" and get:
+                    return hub.project_overview(token, parts[4])
                 if len(parts) == 5:
                     project_id = parts[4]
                     return hub.get_project(token, project_id) if get else hub.update_project(token, project_id, body)
