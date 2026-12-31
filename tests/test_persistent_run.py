@@ -1,4 +1,8 @@
+import pytest
+
 from fow.api.http import FowApi
+from fow.domain import digest_json
+from fow.execution_gates import GateError, GateStage, RollbackPlan
 from fow.persistent_run import PersistentRunController
 from fow.store import FowStore
 
@@ -113,4 +117,110 @@ def test_heartbeat_and_worker_finished_api_are_observable(tmp_path):
     assert status == 200
     assert state["status"] == "completed"
     assert state["tasks"][0]["artifactRefs"] == ["artifact-1"]
+    store.close()
+
+
+def test_execution_gate_transitions_are_persisted_at_run_boundary(tmp_path):
+    store = FowStore(tmp_path / "gated.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="gated", tasks=[{"taskId": "task-1"}])
+    run_id = run["runId"]
+
+    observed = controller.observe(
+        run_id,
+        {"revision": "r1", "status": "ready"},
+        evidence_id="obs-1",
+        environment_digest="env-1",
+        actor="observer-1",
+    )
+    suggested = controller.suggest(
+        run_id,
+        {"action": "run-local", "taskId": "task-1"},
+        actor="reviewer-1",
+    )
+    approved = controller.approve(
+        run_id,
+        scope="local",
+        actor="operator-1",
+        authority="operator",
+        rollback=RollbackPlan("restore", "checkpoint-1"),
+    )
+    dispatched = controller.dispatch_local(
+        run_id,
+        environment_digest="env-1",
+        actor="operator-1",
+        authority="operator",
+        execute=lambda: {"taskId": "task-1", "ok": True},
+        rollback=lambda _: None,
+    )
+    assert observed["gate"]["stage"] == GateStage.OBSERVE.value
+    assert suggested["gate"]["stage"] == GateStage.SUGGEST.value
+    assert approved["gate"]["approval"]["scope"] == "local"
+    assert dispatched["gate"]["stage"] == GateStage.DISPATCH_LOCAL.value
+    assert dispatched["gate"]["resultDigest"]
+    assert [entry["eventType"] for entry in store.get_persistent_run_events(run_id)] == [
+        "gate.observe",
+        "gate.suggest",
+        "gate.approve:local",
+        "gate.dispatch-local",
+    ]
+    replay = controller.suggest(
+        run_id,
+        {"action": "different"},
+        actor="reviewer-1",
+        event_id=f"{run_id}:gate:suggest:{digest_json({'action': 'run-local', 'taskId': 'task-1'})}",
+    )
+    assert replay["gate"] == dispatched["gate"]
+    store.close()
+
+
+def test_remote_and_release_are_disabled_but_attempts_are_audited(tmp_path):
+    store = FowStore(tmp_path / "disabled-gates.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="disabled", tasks=[])
+    with pytest.raises(GateError, match="dispatch-remote is disabled"):
+        controller.authorize_remote(run["runId"], actor="operator-1", authority="remote-operator")
+    with pytest.raises(GateError, match="release is disabled"):
+        controller.authorize_release(run["runId"], actor="release-1", authority="release-manager")
+    events = store.get_persistent_run_events(run["runId"])
+    assert [item["eventType"] for item in events] == [
+        "gate.dispatch-remote.disabled",
+        "gate.release.disabled",
+    ]
+    assert store.get_persistent_run(run["runId"])["gate"] == {}
+    store.close()
+
+
+def test_gate_observe_suggest_and_approve_api_routes_persist_state(tmp_path):
+    store = FowStore(tmp_path / "gate-api.db")
+    api = FowApi(store, team_id="team-a", actor="api-user")
+    status, run = api.dispatch(
+        "POST",
+        "/api/v2/persistent-runs",
+        {"title": "gate api", "tasks": [{"taskId": "task-1"}]},
+    )
+    assert status == 201
+    run_id = run["runId"]
+    status, observed = api.dispatch(
+        "POST",
+        f"/api/v2/persistent-runs/{run_id}/gate/observe",
+        {"evidence": {"revision": "r1"}, "evidenceId": "obs-1", "environmentDigest": "env-1"},
+    )
+    assert status == 200 and observed["gate"]["stage"] == "observe"
+    status, suggested = api.dispatch(
+        "POST",
+        f"/api/v2/persistent-runs/{run_id}/gate/suggest",
+        {"suggestion": {"action": "run-local"}},
+    )
+    assert status == 200 and suggested["gate"]["stage"] == "suggest"
+    status, approved = api.dispatch(
+        "POST",
+        f"/api/v2/persistent-runs/{run_id}/gate/approve",
+        {
+            "scope": "local",
+            "authority": "operator",
+            "rollback": {"action": "restore", "checkpoint": "checkpoint-1"},
+        },
+    )
+    assert status == 200 and approved["gate"]["approval"]["scope"] == "local"
     store.close()

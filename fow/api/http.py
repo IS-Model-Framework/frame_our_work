@@ -399,6 +399,39 @@ class FowApi:
                     actor=self.actor,
                     team_id=self.team_id,
                 )
+            if len(route) == 4 and route[2:4] == ["gate", "observe"] and method == "POST":
+                return 200, self.runtime.persistent_runs.observe(
+                    run_id,
+                    data.get("evidence") or {},
+                    evidence_id=str(data["evidenceId"]),
+                    environment_digest=str(data["environmentDigest"]),
+                    actor=self.actor,
+                    authority=str(data.get("authority") or "observer"),
+                    event_id=data.get("eventId"),
+                    team_id=self.team_id,
+                )
+            if len(route) == 4 and route[2:4] == ["gate", "suggest"] and method == "POST":
+                return 200, self.runtime.persistent_runs.suggest(
+                    run_id,
+                    data.get("suggestion") or {},
+                    actor=self.actor,
+                    authority=str(data.get("authority") or "reviewer"),
+                    event_id=data.get("eventId"),
+                    team_id=self.team_id,
+                )
+            if len(route) == 4 and route[2:4] == ["gate", "approve"] and method == "POST":
+                rollback = data.get("rollback") or {}
+                from ..execution_gates import RollbackPlan
+
+                return 200, self.runtime.persistent_runs.approve(
+                    run_id,
+                    scope=str(data["scope"]),
+                    actor=self.actor,
+                    authority=str(data["authority"]),
+                    rollback=RollbackPlan(str(rollback["action"]), str(rollback["checkpoint"])),
+                    event_id=data.get("eventId"),
+                    team_id=self.team_id,
+                )
         if route and route[0] == "runs" and len(route) >= 2 and route[1].startswith("prun_"):
             return self._route(method, ["persistent-runs", *route[1:]], data, query)
         if route == ["bots"]:

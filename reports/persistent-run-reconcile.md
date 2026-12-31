@@ -18,10 +18,16 @@ Blocked tasks remain visible and isolated. If another task is queued or running,
 
 | Gate | Current scope | Later requirement |
 | --- | --- | --- |
-| observe | Implemented locally through event and heartbeat persistence | Connect authenticated event producers and projection cursors |
-| suggest | Implemented as durable `nextActions` returned by reconcile | Add policy-backed ranking and approval semantics |
-| dispatch-local | Not implemented | Add an explicit local dispatcher and lease/fencing contract |
+| observe | Implemented through event/heartbeat persistence and `ExecutionGate.observe` | Connect authenticated event producers and projection cursors |
+| suggest | Implemented as durable `nextActions` plus `ExecutionGate.suggest` | Add policy-backed ranking and approval semantics |
+| dispatch-local | Implemented only through an explicit caller-provided local adapter and rollback callback | Add lease/fencing and worker lifecycle integration |
 | dispatch-remote | Not implemented | Add server authority, remote lease, credentials, and worker quarantine |
 | release | Not implemented | Add approval, apply journal, crash reconciliation, and release gate |
 
 No remote dispatch, release, or self-modifying loop is introduced by this change.
+
+## Execution-gate integration
+
+`PersistentRunController.observe()` persists an `observe` gate transition with evidence and environment digests. `suggest()` requires the current observation and persists the suggestion digest; `approve(scope="local")` records the scoped rollback plan and matching evidence. `dispatch_local()` invokes the caller-provided local adapter only after the matching approval, environment, actor, authority, and rollback checks pass; a failed adapter invokes rollback and leaves the gate blocked. Repeating a gate command with the same event ID returns the persisted state without executing the transition again.
+
+`authorize_remote()` and `authorize_release()` are disabled by default at this boundary. Each attempt appends an auditable disabled event and raises `GateError`; no remote job or release adapter is called. The underlying `ExecutionGate` contract remains available for a later explicitly configured adapter, but this Persistent Run product path does not enable either transition.

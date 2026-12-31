@@ -147,6 +147,7 @@ class FowStore:
                     blocked_reason TEXT,
                     heartbeat_at TEXT,
                     last_reconciled_at TEXT,
+                    gate_state_json TEXT NOT NULL DEFAULT '{}',
                     version INTEGER NOT NULL DEFAULT 0,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
@@ -351,6 +352,9 @@ class FowStore:
         work_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(works)")}
         if "consumer_contract_json" not in work_columns:
             self._conn.execute("ALTER TABLE works ADD COLUMN consumer_contract_json TEXT")
+        persistent_run_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(persistent_runs)")}
+        if "gate_state_json" not in persistent_run_columns:
+            self._conn.execute("ALTER TABLE persistent_runs ADD COLUMN gate_state_json TEXT NOT NULL DEFAULT '{}'")
             self._conn.commit()
 
     @staticmethod
@@ -575,6 +579,7 @@ class FowStore:
             "blockedReason": row["blocked_reason"],
             "heartbeatAt": row["heartbeat_at"],
             "lastReconciledAt": row["last_reconciled_at"],
+            "gate": json.loads(row["gate_state_json"] or "{}"),
             "version": row["version"],
             "metadata": json.loads(row["metadata_json"] or "{}"),
             "tasks": tasks,
@@ -582,6 +587,33 @@ class FowStore:
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
+
+    def save_persistent_gate(
+        self,
+        run_id: str,
+        gate: Mapping[str, Any],
+        team_id: str | None = None,
+        *,
+        event_type: str = "gate.transition",
+    ) -> dict[str, Any]:
+        current = self.get_persistent_run(run_id, team_id)
+        if str(gate.get("runId")) != run_id:
+            raise StoreError("gate run id does not match persistent run")
+        with self.write():
+            now = utc_now()
+            self._conn.execute(
+                "UPDATE persistent_runs SET gate_state_json=?,version=version+1,updated_at=? WHERE run_id=?",
+                (canonical_json(self._public(dict(gate))), now, run_id),
+            )
+            self._audit(
+                self._conn,
+                "persistent_run",
+                run_id,
+                event_type,
+                {"stage": gate.get("stage"), "auditSequence": len(gate.get("audit", ()))},
+                int(current["version"]) + 1,
+            )
+        return self.get_persistent_run(run_id, team_id)
 
     def list_persistent_runs(self, team_id: str = "default") -> list[dict[str, Any]]:
         rows = self._conn.execute(
