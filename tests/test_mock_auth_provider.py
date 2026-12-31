@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from server.fow_server import Hub, make_handler
+from server.fow_server import VALID_PERMISSIONS, Hub, make_handler
 
 
 def test_mock_auth_is_dev_test_only_and_needs_no_dingtalk_inputs(tmp_path):
@@ -165,6 +165,50 @@ def test_mock_auth_keeps_concurrent_login_pairs(tmp_path):
         hub.start()
         result = hub.finish(first)
         assert result["principal"]["member"]
+    finally:
+        hub.db.close()
+
+
+@pytest.mark.parametrize("permission", sorted(VALID_PERMISSIONS))
+def test_mock_auth_accepts_each_permission_value(tmp_path, permission):
+    hub = Hub(
+        tmp_path / "team.db",
+        {
+            "FOW_ENV": "test",
+            "FOW_MOCK_AUTH_ENABLED": "true",
+            "FOW_MOCK_AUTH_PERMISSIONS": permission,
+        },
+        {},
+    )
+    try:
+        assert hub.auth_provider.permissions == [permission]
+    finally:
+        hub.db.close()
+
+
+def test_mock_auth_rejects_unknown_permission_and_normalizes_empty_duplicates(tmp_path):
+    with pytest.raises(ValueError, match="unknown permission"):
+        Hub(
+            tmp_path / "invalid.db",
+            {
+                "FOW_ENV": "test",
+                "FOW_MOCK_AUTH_ENABLED": "true",
+                "FOW_MOCK_AUTH_PERMISSIONS": "read,unknown",
+            },
+            {},
+        )
+
+    hub = Hub(
+        tmp_path / "normalized.db",
+        {
+            "FOW_ENV": "test",
+            "FOW_MOCK_AUTH_ENABLED": "true",
+            "FOW_MOCK_AUTH_PERMISSIONS": "read,,read,download,",
+        },
+        {},
+    )
+    try:
+        assert hub.auth_provider.permissions == ["download", "read"]
     finally:
         hub.db.close()
 
