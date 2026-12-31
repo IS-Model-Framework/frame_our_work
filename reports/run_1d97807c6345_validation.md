@@ -58,3 +58,20 @@
 - The original untraceable full-suite connection refusal remains unconfirmed as
   a reproducible failure; the new startup check now reports its URL, timeout,
   thread state, and last connection error if it recurs.
+
+## PR7 rebase validation
+
+- Rebased `qihang/validation-fixes` onto `origin/main` at
+  `4c39b798ac185f98cc9b64a48576c9ac896b2aac`; the reviewed fixes remain the
+  only branch changes relative to that base.
+- Focused appearance, memory-refresh, web-resilience, and artifact command:
+  `9 passed in 77.74s`.
+- `python -m pytest tests/test_ui_wave1.py -q` passed three times:
+  `4 passed` in `61.95s`, `76.27s`, and `82.26s`.
+- Full `python -m pytest -q`: `320 passed, 1 skipped in 455.02s`; the skip is
+  the existing missing local Windows EXE fixture.
+- Touched-file Ruff passed, `git diff --check` passed, and both
+  `git merge-base --is-ancestor origin/main HEAD` and `git merge-tree --write-tree
+  origin/main HEAD` completed successfully.
+- GitHub checks are not reported for the branch in this environment; Quality
+  Gate Bot must re-run policy gating after the force-with-lease push.
