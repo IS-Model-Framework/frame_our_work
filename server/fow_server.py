@@ -56,6 +56,7 @@ CONFIG = ROOT / "config"
 CALLBACK = "/api/v1/auth/dingtalk/callback"
 LOGIN = "https://login.dingtalk.com/oauth2/auth"
 API = "https://api.dingtalk.com/v1.0"
+PUBLIC_ORIGIN = "https://fow.frame.infiscale.cn"
 
 VALID_PERMISSIONS = frozenset({"read", "execute", "edit", "publish", "accept", "download", "admin"})
 BOT_SERVER_FIELDS = frozenset(
@@ -128,12 +129,46 @@ def _enabled(value):
     return value is True or str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _configured(value):
+    value = str(value or "").strip()
+    return bool(value) and not (value.startswith("<") and value.endswith(">"))
+
+
+def _trusted_proxy(client_address, cfg):
+    host = client_address[0] if isinstance(client_address, tuple) else str(client_address or "")
+    configured = cfg.get("FOW_TRUSTED_PROXY_HOSTS", "127.0.0.1,::1")
+    allowed = {item.strip() for item in str(configured).split(",") if item.strip()}
+    return host in allowed
+
+
+def request_context(headers, client_address, cfg, *, tls=False):
+    """Use forwarded identity only when the peer is an explicitly trusted proxy."""
+    direct_host = client_address[0] if isinstance(client_address, tuple) else str(client_address or "")
+    trusted = _trusted_proxy(client_address, cfg)
+    if trusted:
+        scheme = str(headers.get("X-Forwarded-Proto", "")).split(",", 1)[0].strip().lower()
+        scheme = scheme if scheme in {"http", "https"} else ("https" if tls else "http")
+        host = str(headers.get("X-Forwarded-Host", "")).split(",", 1)[0].strip()
+        host = host or str(headers.get("Host", "")).split(",", 1)[0].strip()
+        client_ip = str(headers.get("X-Real-IP", "")).strip() or direct_host
+        port = str(headers.get("X-Forwarded-Port", "")).split(",", 1)[0].strip()
+    else:
+        scheme = "https" if tls else "http"
+        host = str(headers.get("Host", "")).split(",", 1)[0].strip()
+        client_ip = direct_host
+        port = ""
+    return {"trustedProxy": trusted, "scheme": scheme, "host": host, "port": port, "clientIp": client_ip}
+
+
 def load_config(path=CONFIG / ".env"):
     """Load service configuration with a loopback-only default."""
     cfg = {
         "FOW_SERVER_HOST": "127.0.0.1",
         "FOW_SERVER_PORT": "8080",
         "FOW_SERVER_TLS": "false",
+        "FOW_PUBLIC_ORIGIN": PUBLIC_ORIGIN,
+        "FOW_TRUSTED_PROXY_HOSTS": "127.0.0.1,::1",
+        "FOW_REQUIRE_HTTPS": "true",
         "FOW_SERVER_MTLS": "false",
         "FOW_SERVER_ALLOW_PUBLIC": "false",
     }
@@ -320,10 +355,11 @@ class Hub:
 
     def ready(self):
         uri = urlsplit(self.cfg.get("DINGTALK_REDIRECT_URI", ""))
-        return bool(
+        valid = bool(
             self.corp
-            and self.cfg.get("DINGTALK_CLIENT_ID")
-            and self.cfg.get("DINGTALK_CLIENT_SECRET")
+            and _configured(self.cfg.get("DINGTALK_CLIENT_ID"))
+            and _configured(self.cfg.get("DINGTALK_CLIENT_SECRET"))
+            and _configured(self.cfg.get("DINGTALK_CORP_ID"))
             and uri.scheme == "https"
             and uri.hostname
             and uri.path == CALLBACK
@@ -331,6 +367,15 @@ class Hub:
             and not uri.fragment
             and self.members
         )
+        public = urlsplit(self.cfg.get("FOW_PUBLIC_ORIGIN", ""))
+        if self.cfg.get("FOW_PUBLIC_ORIGIN"):
+            try:
+                valid = valid and public.scheme == "https" and public.hostname and not public.path.rstrip("/")
+                valid = valid and not public.username and not public.password and not public.query and not public.fragment
+                valid = valid and (uri.scheme, uri.hostname, uri.port) == (public.scheme, public.hostname, public.port)
+            except ValueError:
+                return False
+        return valid
 
     def member(self, uid):
         entry = self.members.get(uid)
@@ -543,9 +588,14 @@ class Hub:
             self.pending = {k: v for k, v in self.pending.items() if v["until"] > time.time()}
             if len(self.pending) >= 500:
                 raise Problem(429, "请稍后重试")
-            state, proof = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+            state, nonce, proof = (
+                secrets.token_urlsafe(32),
+                secrets.token_urlsafe(32),
+                secrets.token_urlsafe(32),
+            )
             self.pending[state] = {
                 "proof": key(proof),
+                "nonce": nonce,
                 "until": time.time() + 300,
                 "status": "pending",
             }
@@ -557,18 +607,23 @@ class Hub:
                 "response_type": "code",
                 "prompt": "consent",
                 "state": state,
+                "nonce": nonce,
                 "corpId": self.corp,
             }
         )
         return {"authorizationUrl": LOGIN + "?" + query, "state": state, "proof": proof}
 
-    def callback(self, state, code):
+    def callback(self, state, code, error="", nonce=""):
         with self.changed:
             pair = self.pending.get(state)
             if not pair or pair["until"] <= time.time() or pair["status"] != "pending":
                 raise Problem(400, "授权已失效，请返回 FOW 重试。")
+            if nonce and not secrets.compare_digest(pair.get("nonce", ""), nonce):
+                raise Problem(400, "授权状态无效，请返回 FOW 重试。")
             pair["status"] = "exchanging"
         try:
+            if error:
+                raise Problem(400, "用户取消钉钉授权" if error == "access_denied" else "钉钉授权未完成")
             if not code:
                 raise Problem(400, "授权已取消")
             uid = ding_identity(self.cfg, code)
@@ -578,7 +633,7 @@ class Hub:
                 pair["status"] = "denied"
             if isinstance(exc, Problem):
                 raise
-            raise Problem(502, "钉钉换码失败，请检查应用权限或网络。") from None
+            raise Problem(502, "钉钉服务暂时不可用，请稍后重试") from None
         with self.changed:
             pair.update(status="ready", uid=uid)
         return "钉钉授权完成，请返回 Frame Our Work。"
@@ -2582,8 +2637,19 @@ def make_handler(hub, service=None, *, internal=None):
             if get and path in ("/ready", "/health/ready"):
                 return service.readiness() if service else {"ok": hub.ready(), "status": "ready" if hub.ready() else "not_ready"}
             if get and path == CALLBACK:
+                context = request_context(
+                    self.headers,
+                    self.client_address,
+                    hub.cfg,
+                    tls=isinstance(self.connection, ssl.SSLSocket),
+                )
+                if _enabled(hub.cfg.get("FOW_REQUIRE_HTTPS")) and context["scheme"] != "https":
+                    raise Problem(400, "钉钉回调必须通过 HTTPS 访问")
                 return hub.callback(
-                    q.get("state", [""])[0], q.get("authCode", q.get("code", [""]))[0]
+                    q.get("state", [""])[0],
+                    q.get("authCode", q.get("code", [""]))[0],
+                    q.get("error", [""])[0],
+                    q.get("nonce", [""])[0],
                 )
             if not get:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -2809,10 +2875,29 @@ def make_handler(hub, service=None, *, internal=None):
                 status, data = 200, self.handle_request()
             except Problem as exc:
                 status, data = exc.status, {"error": str(exc)}
+                logging.getLogger("fow.server").warning(
+                    "request failed method=%s path=%s status=%s error_type=%s",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                    type(exc).__name__,
+                )
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
                 status, data = 400, {"error": "提交格式无效"}
+                logging.getLogger("fow.server").warning(
+                    "request rejected method=%s path=%s status=%s error_type=invalid_input",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                )
             except Exception:
                 status, data = 500, {"error": "服务端处理失败"}
+                logging.getLogger("fow.server").exception(
+                    "request failed method=%s path=%s status=%s",
+                    self.command,
+                    urlsplit(self.path).path,
+                    status,
+                )
             text = urlsplit(self.path).path == CALLBACK
             raw = (
                 data if isinstance(data, str) else data["error"] if text else canonical_json(data)

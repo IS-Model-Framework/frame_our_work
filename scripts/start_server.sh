@@ -18,11 +18,11 @@ if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,
     exit 2
 fi
 
-# Validate deployment inputs before starting the TLS Hub.
-for required in config/.env config/tls.crt config/tls.key; do
+# Validate deployment inputs before starting the loopback Hub.
+for required in config/.env config/members.json; do
     if [ ! -r "$required" ]; then
         echo "FOW deployment is incomplete: missing readable $required" >&2
-        echo "Copy config/.env.example to config/.env and install the Hub TLS certificate and key." >&2
+        echo "Copy config/.env.example to config/.env and config/members.json.example to config/members.json." >&2
         exit 2
     fi
 done
