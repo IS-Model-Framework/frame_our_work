@@ -60,7 +60,7 @@ def validate(row):
     common = {"kind", "id", "version", "title"}
     clean(row["title"])
     if row["kind"] == "work":
-        if set(row) != common | {
+        required = common | {
             "profile",
             "status",
             "used",
@@ -68,7 +68,13 @@ def validate(row):
             "stages",
             "digest",
             "branch",
-        } or not re.fullmatch(r"work_[a-f0-9]{12}", row["id"]):
+            "executionGate",
+        }
+        if (
+            set(row) - required
+            or (required - {"executionGate"}) - set(row)
+            or not re.fullmatch(r"work_[a-f0-9]{12}", row["id"])
+        ):
             raise ValueError("invalid work")
         WorkStatus(row["status"])
         if not all(type(row[k]) is int and 0 <= row[k] <= 10000 for k in ("used", "budget")):
@@ -82,6 +88,36 @@ def validate(row):
             clean(row["branch"])
         if not re.fullmatch(r"(?:[a-f0-9]{64})?", row["digest"]):
             raise ValueError("invalid digest")
+        gate = row.get("executionGate")
+        if gate is not None:
+            if not isinstance(gate, dict) or set(gate) != {
+                "stage", "evidenceDigest", "evidenceId", "audit"
+            }:
+                raise ValueError("invalid execution gate")
+            if gate["stage"] is not None and gate["stage"] not in {
+                "observe", "suggest", "dispatch-local", "dispatch-remote",
+                "release", "blocked", "rolled-back",
+            }:
+                raise ValueError("invalid execution gate stage")
+            if not re.fullmatch(r"(?:[a-f0-9]{64})?", gate["evidenceDigest"]):
+                raise ValueError("invalid execution gate evidence")
+            if gate["evidenceId"] != "":
+                clean(gate["evidenceId"], 160)
+            if not isinstance(gate["audit"], list) or len(gate["audit"]) > 100:
+                raise ValueError("invalid execution gate audit")
+            for item in gate["audit"]:
+                if (
+                    not isinstance(item, dict)
+                    or set(item) != {"sequence", "action", "fromStage", "toStage"}
+                    or type(item["sequence"]) is not int
+                    or not isinstance(item["action"], str)
+                    or not isinstance(item["toStage"], str)
+                ):
+                    raise ValueError("invalid execution gate audit")
+                clean(item["action"], 80)
+                clean(item["toStage"], 80)
+                if item["fromStage"] is not None:
+                    clean(item["fromStage"], 80)
     elif row["kind"] in ("skill", "memory", "node"):
         if (
             set(row) != common | {"text", "module", "retired", "workId"}
@@ -117,6 +153,24 @@ def validate(row):
 def work_record(row):
     contract = row["contract"] or (row.get("draft") or {}).get("preview") or {}
     graph = contract.get("budget", {}).get("graph", {})
+    gate = next(
+        (e["payload"] for e in reversed(row.get("evidence", ())) if e["kind"] == "execution_gate"),
+        {},
+    )
+    execution_gate = {
+        "stage": gate.get("stage"),
+        "evidenceDigest": gate.get("evidenceDigest") or "",
+        "evidenceId": gate.get("evidenceId") or "",
+        "audit": [
+            {
+                "sequence": item["sequence"],
+                "action": item["action"],
+                "fromStage": item.get("fromStage"),
+                "toStage": item["toStage"],
+            }
+            for item in gate.get("audit", ())
+        ],
+    }
     return validate(
         dict(
             kind="work",
@@ -130,6 +184,7 @@ def work_record(row):
             digest=row["contract_digest"] or "",
             branch=contract.get("workload", {}).get("branch") or "",
             stages=[s["name"] for s in graph.get("stages", [])],
+            executionGate=execution_gate,
         )
     )
 

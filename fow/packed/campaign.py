@@ -14,6 +14,7 @@ from ..domain import (
     WorkStatus,
     digest_json,
 )
+from ..execution_gates import ExecutionGate, GateError, GateState
 from ..store import StoreError
 from ..workflow import packed_events, selected
 from .bridge import job_prefix
@@ -49,10 +50,12 @@ def passes(contract, pair):
 
 
 class Flex:
-    def __init__(self, store, providers, *, event_sink=None):
+    def __init__(self, store, providers, *, event_sink=None, actor="local-user", authority="operator"):
         self.store = store
         self.event_sink = event_sink
         self.providers = providers
+        self.actor = actor
+        self.authority = authority
         self.workspace = Workspace()
         self.guard = Lock()
 
@@ -270,7 +273,14 @@ class Flex:
                         self.store.update_work_status(wid, WorkStatus(w["status"]))
                     raise
                 w = self.log(w, dict(a, state="unknown"))
-                result = sky("launch", folder, a["name"])
+                launched = {}
+
+                def launch():
+                    launched["result"] = sky("launch", folder, a["name"])
+                    return launched["result"]
+
+                w = self.dispatch_local(w, launch)
+                result = launched["result"]
                 self.log(w, dict(a, state="queued", job=result["job"]))
             elif action == "sync":
                 job = a.get("job") or data.get("job")
@@ -314,9 +324,18 @@ class Flex:
                     and a["job"] == w["verification"]["job"],
                     "候选与复测不一致",
                 )
+                exported = {}
+
+                def export():
+                    exported["path"] = self.workspace.export(
+                        w, candidate["payload"]["config"]["heads"]
+                    )
+                    return exported["path"]
+
+                w = self.dispatch_local(w, export)
+                path = exported["path"]
                 with self.store.write():
                     self.require_current(w)
-                    path = self.workspace.export(w, candidate["payload"]["config"]["heads"])
                     self.store.add_evidence(
                         wid,
                         "branch_export",
@@ -336,6 +355,37 @@ class Flex:
 
     def require_current(self, w):
         ensure(self.store.get_work(w["work_id"])["version"] == w["version"], "任务已更新，请刷新")
+
+    def dispatch_local(self, w, execute):
+        with self.store.write():
+            current = self.store.get_work(w["work_id"])
+            if current["version"] != w["version"]:
+                raise StoreError("execution gate conflict: refresh and retry")
+            records = [
+                item for item in current["evidence"] if item["kind"] == "execution_gate"
+            ]
+            gate = ExecutionGate(
+                current["work_id"],
+                state=GateState.from_dict(records[-1]["payload"]) if records else None,
+            )
+            before = len(gate.state.audit)
+            try:
+                gate.dispatch_local(
+                    environment_digest=gate.state.environment_digest or "",
+                    actor=self.actor,
+                    authority=self.authority,
+                    execute=execute,
+                    rollback=lambda _: None,
+                )
+            except GateError:
+                if len(gate.state.audit) != before:
+                    self.store.persist_execution_gate(
+                        current["work_id"], gate.state.to_dict(), current["version"]
+                    )
+                raise
+            return self.store.persist_execution_gate(
+                current["work_id"], gate.state.to_dict(), current["version"]
+            )
 
     def log(self, w, a):
         with self.store.write():

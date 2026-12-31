@@ -1288,6 +1288,28 @@ class FowStore:
             "payload": dict(payload),
         }
 
+    def _persist_execution_gate(self, work_id, state, expected_version):
+        row = self._conn.execute(
+            "SELECT version FROM works WHERE work_id=?", (work_id,)
+        ).fetchone()
+        if not row:
+            raise StoreError(f"work not found: {work_id}")
+        if int(row["version"]) != expected_version:
+            raise StoreError("execution gate conflict: refresh and retry")
+        self.add_evidence(work_id, "execution_gate", state, trusted=False)
+        version = expected_version + 1
+        self._conn.execute(
+            "UPDATE works SET version=?, updated_at=? WHERE work_id=? AND version=?",
+            (version, utc_now(), work_id, expected_version),
+        )
+        if self._conn.execute("SELECT changes()").fetchone()[0] != 1:
+            raise StoreError("execution gate conflict: refresh and retry")
+        return self.get_work(work_id)
+
+    def persist_execution_gate(self, work_id, state, expected_version):
+        with self.write():
+            return self._persist_execution_gate(work_id, state, expected_version)
+
     def add_approval(
         self, work_id: str, candidate_id: str, approved_by: str, expires_at: str | None = None
     ) -> dict[str, Any]:
