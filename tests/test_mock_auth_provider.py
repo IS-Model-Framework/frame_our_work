@@ -87,6 +87,11 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
             return exc.code, json.load(exc)
 
     try:
+        status, health = request("/health")
+        assert status == 200
+        assert health["dingtalkConfigured"] is False
+        assert health["authProvider"] == "mock"
+        assert health["authConfigured"] is True
         status, pair = request("/api/v1/auth/dingtalk/start", "POST", {})
         assert status == 200 and pair["provider"] == "mock"
         status, session = request("/api/v1/auth/dingtalk/finish", "POST", pair)

@@ -777,6 +777,9 @@ class Hub:
             self.auth_provider.name == "mock" or bool(self.members)
         )
 
+    def dingtalk_configured(self):
+        return self.auth_provider.name == "dingtalk" and self.ready()
+
     # Keep the Hub-facing auth contract stable while allowing provider replacement.
     def principal(self, token):
         return self.auth_provider.principal(token)
@@ -2788,7 +2791,7 @@ def make_handler(hub, service=None, *, internal=None):
             if get and path == "/health":
                 health = service.health() if service else {
                     "ok": True, "mode": "team", "authRequired": True,
-                    "dingtalkConfigured": hub.ready(),
+                    "dingtalkConfigured": hub.dingtalk_configured(),
                 }
                 if not service and hub.auth_provider.name != "dingtalk":
                     health.update(authProvider=hub.auth_provider.name, authConfigured=hub.ready())
@@ -3094,7 +3097,7 @@ class FowServer:
             "status": "running" if self._started else "stopped",
             "mode": "team",
             "authRequired": True,
-            "dingtalkConfigured": self.hub.ready(),
+            "dingtalkConfigured": self.hub.dingtalk_configured(),
             "bound": self.endpoint if self._started else None,
         }
         if self.hub.auth_provider.name != "dingtalk":
