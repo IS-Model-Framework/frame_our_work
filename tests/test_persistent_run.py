@@ -166,7 +166,7 @@ def test_execution_gate_transitions_are_persisted_at_run_boundary(tmp_path):
     ]
     replay = controller.suggest(
         run_id,
-        {"action": "different"},
+        {"action": "run-local", "taskId": "task-1"},
         actor="reviewer-1",
         event_id=f"{run_id}:gate:suggest:{digest_json({'action': 'run-local', 'taskId': 'task-1'})}",
     )
@@ -250,6 +250,31 @@ def test_failed_suggest_event_id_can_retry_after_observation(tmp_path):
         f"{run['runId']}:gate:observe:obs-1",
         "suggest-1",
     ]
+    store.close()
+
+
+def test_gate_event_id_conflict_is_rejected(tmp_path):
+    store = FowStore(tmp_path / "gate-event-conflict.db")
+    controller = PersistentRunController(store)
+    run = controller.create(team_id="team-a", title="gate conflict", tasks=[])
+    controller.observe(
+        run["runId"],
+        {"revision": "r1"},
+        evidence_id="obs-1",
+        environment_digest="env-1",
+        actor="observer-1",
+    )
+    controller.suggest(
+        run["runId"], {"action": "run-local"}, actor="reviewer-1", event_id="suggest-1"
+    )
+
+    with pytest.raises(StoreError, match="already used by a different command"):
+        controller.suggest(
+            run["runId"], {"action": "run-remote"}, actor="reviewer-1", event_id="suggest-1"
+        )
+    assert store.get_persistent_run(run["runId"])["gate"]["suggestionDigest"] == digest_json(
+        {"action": "run-local"}
+    )
     store.close()
 
 

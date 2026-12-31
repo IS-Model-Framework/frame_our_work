@@ -101,8 +101,28 @@ class PersistentRunController:
         data = self.store.get_persistent_run(run_id, team_id).get("gate") or {}
         return ExecutionGate(run_id, state=GateState.from_dict(data)) if data else ExecutionGate(run_id)
 
-    def _gate_event_exists(self, run_id: str, event_id: str, team_id: str | None) -> bool:
-        return any(item["eventId"] == event_id for item in self.store.get_persistent_run_events(run_id, team_id))
+    def _gate_event_exists(
+        self,
+        run_id: str,
+        event_id: str,
+        event_type: str,
+        actor: str,
+        data: Mapping[str, Any],
+        team_id: str | None,
+    ) -> bool:
+        existing = next(
+            (item for item in self.store.get_persistent_run_events(run_id, team_id) if item["eventId"] == event_id),
+            None,
+        )
+        if existing is None:
+            return False
+        if (
+            existing["eventType"] != event_type
+            or existing["actor"] != actor
+            or existing["data"] != dict(data)
+        ):
+            raise StoreError("gate event id is already used by a different command")
+        return True
 
     def _persist_gate(self, gate: ExecutionGate, team_id: str | None = None) -> dict[str, Any]:
         return self.store.save_persistent_gate(gate.run_id, gate.state.to_dict(), team_id)
@@ -120,14 +140,20 @@ class PersistentRunController:
         team_id: str | None = None,
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:observe:{evidence_id}"
-        if self._gate_event_exists(run_id, event_id, team_id):
+        event_data = {
+            "evidenceId": evidence_id,
+            "evidenceDigest": digest_json(dict(evidence)),
+            "environmentDigest": environment_digest,
+            "authority": authority,
+        }
+        if self._gate_event_exists(run_id, event_id, "gate.observe", actor, event_data, team_id):
             return self.store.get_persistent_run(run_id, team_id)
         gate = self._gate(run_id, team_id)
         gate.observe(evidence, evidence_id=evidence_id, environment_digest=environment_digest, actor=actor, authority=authority)
         state = self._persist_gate(gate, team_id)
         self.store.append_persistent_run_event(
             run_id,
-            {"eventId": event_id, "eventType": "gate.observe", "actor": actor, "data": {"evidenceId": evidence_id}},
+            {"eventId": event_id, "eventType": "gate.observe", "actor": actor, "data": event_data},
             team_id,
         )
         return state
@@ -143,14 +169,15 @@ class PersistentRunController:
         team_id: str | None = None,
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:suggest:{digest_json(dict(suggestion))}"
-        if self._gate_event_exists(run_id, event_id, team_id):
+        event_data = {"suggestion": dict(suggestion), "authority": authority}
+        if self._gate_event_exists(run_id, event_id, "gate.suggest", actor, event_data, team_id):
             return self.store.get_persistent_run(run_id, team_id)
         gate = self._gate(run_id, team_id)
         gate.suggest(suggestion, actor=actor, authority=authority)
         state = self._persist_gate(gate, team_id)
         self.store.append_persistent_run_event(
             run_id,
-            {"eventId": event_id, "eventType": "gate.suggest", "actor": actor, "data": {"suggestion": dict(suggestion)}},
+            {"eventId": event_id, "eventType": "gate.suggest", "actor": actor, "data": event_data},
             team_id,
         )
         return state
@@ -167,14 +194,15 @@ class PersistentRunController:
         team_id: str | None = None,
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:approve:{scope}:{rollback.digest}"
-        if self._gate_event_exists(run_id, event_id, team_id):
+        event_data = {"scope": scope, "authority": authority, "rollback": rollback.to_dict()}
+        if self._gate_event_exists(run_id, event_id, f"gate.approve:{scope}", actor, event_data, team_id):
             return self.store.get_persistent_run(run_id, team_id)
         gate = self._gate(run_id, team_id)
         gate.approve(scope, actor=actor, authority=authority, rollback=rollback)
         state = self._persist_gate(gate, team_id)
         self.store.append_persistent_run_event(
             run_id,
-            {"eventId": event_id, "eventType": f"gate.approve:{scope}", "actor": actor, "data": {"scope": scope}},
+            {"eventId": event_id, "eventType": f"gate.approve:{scope}", "actor": actor, "data": event_data},
             team_id,
         )
         return state
@@ -192,7 +220,8 @@ class PersistentRunController:
         team_id: str | None = None,
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:dispatch-local:{environment_digest}"
-        if self._gate_event_exists(run_id, event_id, team_id):
+        event_data = {"environmentDigest": environment_digest, "authority": authority}
+        if self._gate_event_exists(run_id, event_id, "gate.dispatch-local", actor, event_data, team_id):
             return self.store.get_persistent_run(run_id, team_id)
         gate = self._gate(run_id, team_id)
         try:
@@ -212,7 +241,7 @@ class PersistentRunController:
                         "eventId": event_id,
                         "eventType": "gate.dispatch-local",
                         "actor": actor,
-                        "data": {"environmentDigest": environment_digest, "failed": True},
+                        "data": event_data,
                     },
                     team_id,
                 )
@@ -221,7 +250,7 @@ class PersistentRunController:
         state = self._persist_gate(gate, team_id)
         self.store.append_persistent_run_event(
             run_id,
-            {"eventId": event_id, "eventType": "gate.dispatch-local", "actor": actor, "data": {"environmentDigest": environment_digest}},
+            {"eventId": event_id, "eventType": "gate.dispatch-local", "actor": actor, "data": event_data},
             team_id,
         )
         return state
@@ -243,10 +272,12 @@ class PersistentRunController:
         enabled: bool,
     ) -> dict[str, Any]:
         event_id = event_id or f"{run_id}:gate:{stage}:disabled"
-        if not self._gate_event_exists(run_id, event_id, team_id):
+        event_type = f"gate.{stage}.disabled"
+        event_data = {"stage": stage, "enabled": enabled, "authority": authority}
+        if not self._gate_event_exists(run_id, event_id, event_type, actor, event_data, team_id):
             self.store.append_persistent_run_event(
                 run_id,
-                {"eventId": event_id, "eventType": f"gate.{stage}.disabled", "actor": actor, "data": {"stage": stage, "enabled": enabled}},
+                {"eventId": event_id, "eventType": event_type, "actor": actor, "data": event_data},
                 team_id,
             )
         if not enabled:

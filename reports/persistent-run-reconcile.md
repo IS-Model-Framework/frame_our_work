@@ -16,6 +16,8 @@ Blocked tasks remain visible and isolated. If another task is queued or running,
 
 Gate commands validate and transition in memory before their event is recorded. A failed local dispatch persists the `blocked` gate state before recording the failed transition, so replaying its event ID cannot execute the local adapter again. A `worker_finished` event that fails reconciliation is marked processed with its failure reason; retrying the same event ID returns the recorded failure without reapplying the task update.
 
+Reusing a gate event ID with different command type, actor, authority, or command data is rejected rather than treated as a successful replay.
+
 ## Later gates
 
 | Gate | Current scope | Later requirement |
