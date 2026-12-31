@@ -352,6 +352,8 @@ class FowApi:
                     return 200, self.store.update_run_metrics(run_id, data, self.team_id)
             if len(route) == 3 and route[2] in {"metadata", "bot"} and method == "POST":
                 return 200, self.store.save_run_metadata(run_id, data, self.team_id)
+            if len(route) == 3 and route[2] == "consumer-receipt" and method == "POST":
+                return 200, self.store.accept_consumer_receipt(run_id, data, self.team_id)
             if len(route) == 3 and route[2] == "artifacts":
                 if method == "GET":
                     return 200, {"runId": run_id, "artifacts": self.store.get_run_artifacts(run_id, self.team_id)}

@@ -277,6 +277,7 @@ class FowStore:
         existing = {row[1] for row in self._conn.execute("PRAGMA table_info(trials)")}
         for name, definition in {
             "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+            "consumer_json": "TEXT NOT NULL DEFAULT '{}'",
             "bot_id": "TEXT",
             "bot_version": "TEXT",
             "executor": "TEXT",
@@ -290,6 +291,10 @@ class FowStore:
         artifact_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(run_artifacts)")}
         if "content_text" not in artifact_columns:
             self._conn.execute("ALTER TABLE run_artifacts ADD COLUMN content_text TEXT")
+            self._conn.commit()
+        work_columns = {row[1] for row in self._conn.execute("PRAGMA table_info(works)")}
+        if "consumer_contract_json" not in work_columns:
+            self._conn.execute("ALTER TABLE works ADD COLUMN consumer_contract_json TEXT")
             self._conn.commit()
 
     @staticmethod
@@ -563,6 +568,11 @@ class FowStore:
         work["contract"] = (
             json.loads(work.pop("contract_json")) if work.get("contract_json") else None
         )
+        work["consumerContract"] = (
+            json.loads(work.pop("consumer_contract_json"))
+            if work.get("consumer_contract_json")
+            else None
+        )
         # Earlier 0.5 previews called a simulation archive "completed".
         if (
             work["status"] == "completed"
@@ -579,6 +589,16 @@ class FowStore:
             trial["result"] = (
                 json.loads(trial.pop("result_json")) if trial.get("result_json") else None
             )
+            trial["consumer"] = (
+                json.loads(trial.pop("consumer_json")) if trial.get("consumer_json") else None
+            )
+            if trial["consumer"]:
+                consumer = trial["consumer"]
+                trial["consumerContract"] = consumer.get("contract")
+                trial["blockedReason"] = (consumer.get("receipt") or {}).get("blockedReason")
+                trial["logs"] = consumer.get("logs", [])
+                trial["artifactLinks"] = consumer.get("artifactIndex", [])
+                trial["nextAction"] = consumer.get("nextAction")
             trial["runId"] = trial["trial_id"]
             trial["bot"] = self._run_bot(trial) if "bot_id" in trial.keys() else None
             trial["metrics"] = json.loads(trial.get("metrics_json") or "{}") if "metrics_json" in trial.keys() else {}
@@ -812,6 +832,16 @@ class FowStore:
         result["result"] = (
             json.loads(result.pop("result_json")) if result.get("result_json") else None
         )
+        result["consumer"] = (
+            json.loads(result.pop("consumer_json")) if result.get("consumer_json") else None
+        )
+        if result["consumer"]:
+            consumer = result["consumer"]
+            result["consumerContract"] = consumer.get("contract")
+            result["blockedReason"] = (consumer.get("receipt") or {}).get("blockedReason")
+            result["logs"] = consumer.get("logs", [])
+            result["artifactLinks"] = consumer.get("artifactIndex", [])
+            result["nextAction"] = consumer.get("nextAction")
         result["runId"] = trial_id
         result["bot"] = self._run_bot(row)
         result["metrics"] = json.loads(result.get("metrics_json") or "{}")
@@ -885,6 +915,76 @@ class FowStore:
         with self.write():
             self._conn.execute("UPDATE trials SET metrics_json=?,updated_at=? WHERE trial_id=?", (canonical_json(merged), utc_now(), run_id))
         return {"runId": run_id, "metrics": merged}
+
+    def accept_consumer_receipt(
+        self, run_id: str, payload: Mapping[str, Any], team_id: str | None = None
+    ) -> dict[str, Any]:
+        """Persist a generic consumer receipt and its indexed artifact links."""
+        from .consumer import normalize_receipt
+
+        row, work = self._trial_work(run_id, team_id)
+        try:
+            consumer = normalize_receipt(payload, run_id=run_id, work_id=work["work_id"])
+        except ValueError as exc:
+            raise StoreError(str(exc)) from exc
+        existing = json.loads(row["consumer_json"] or "{}")
+        old_receipt = existing.get("receipt", {}) if isinstance(existing, Mapping) else {}
+        new_receipt = consumer["receipt"]
+        if old_receipt.get("receiptId") and old_receipt.get("receiptId") == new_receipt.get("receiptId"):
+            return self.get_run(run_id, team_id)
+        contract_digest = digest_json(consumer["contract"])
+        stored_contract = work["consumer_contract_json"]
+        if stored_contract and digest_json(json.loads(stored_contract)) != contract_digest:
+            raise StoreError("consumer contract is already bound to another digest")
+        status = str(new_receipt["status"])
+        reason = new_receipt.get("blockedReason", new_receipt.get("reason"))
+        failure_reason = (
+            reason.get("code") if isinstance(reason, Mapping) and reason.get("code") else reason
+        )
+        now = utc_now()
+        with self.write():
+            self._conn.execute(
+                "UPDATE works SET consumer_contract_json=?, updated_at=? WHERE work_id=?",
+                (canonical_json(consumer["contract"]), now, work["work_id"]),
+            )
+            self._conn.execute(
+                "UPDATE trials SET consumer_json=?, status=?, failure_reason=?, finished_at=?, updated_at=? WHERE trial_id=?",
+                (
+                    canonical_json(consumer),
+                    status,
+                    str(failure_reason) if failure_reason is not None else None,
+                    now if status in {"blocked", "failed", "completed", "succeeded"} else row["finished_at"],
+                    now,
+                    run_id,
+                ),
+            )
+            event_id = str(new_receipt.get("receiptId") or f"{run_id}:consumer:{digest_json(consumer)[:16]}")
+            self.append_run_event(
+                run_id,
+                {
+                    "eventId": event_id,
+                    "eventType": "consumer_receipt",
+                    "actor": "consumer",
+                    "data": {
+                        "status": status,
+                        "blockedReason": reason,
+                        "nextAction": consumer["nextAction"],
+                    },
+                },
+                team_id,
+            )
+            for item in consumer["artifactIndex"]:
+                self.register_run_artifact(
+                    run_id,
+                    {
+                        **item,
+                        "artifactId": item.get("artifactId") or item.get("id"),
+                        "name": item.get("name") or item.get("path"),
+                        "uri": item.get("uri") or item.get("url") or item.get("path"),
+                    },
+                    team_id,
+                )
+        return self.get_run(run_id, team_id)
 
     def bot_activity(self, team_id: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT bot_id, bot_version, COUNT(*) AS runs FROM trials t JOIN works w ON w.work_id=t.work_id WHERE bot_id IS NOT NULL"

@@ -525,8 +525,7 @@ def artifact(w):
 
     for t in w["trials"]:
         r = t["result"] or {}
-        result["runs"].append(
-            dict(
+        run = dict(
                 stage="trial",
                 id=t["trial_id"],
                 candidate=t["candidate_id"],
@@ -534,7 +533,14 @@ def artifact(w):
                 metrics=metrics(r.get("pair")),
                 status=t["status"],
             )
-        )
+        if t.get("consumer"):
+            consumer = t["consumer"]
+            run["consumerStatus"] = (consumer.get("receipt") or {}).get("status")
+            run["blockedReason"] = (consumer.get("receipt") or {}).get("blockedReason")
+            run["logs"] = consumer.get("logs", [])
+            run["artifactLinks"] = consumer.get("artifactIndex", [])
+            run["nextAction"] = consumer.get("nextAction")
+        result["runs"].append(run)
     for e in w["evidence"]:
         k, p = e["kind"], e["payload"]
         if k in ("regression", "regression_check"):
