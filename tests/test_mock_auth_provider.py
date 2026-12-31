@@ -98,3 +98,45 @@ def test_mock_auth_reuses_http_session_permission_and_logout_contract(tmp_path):
         httpd.server_close()
         hub.db.close()
 
+
+def test_mock_auth_uses_only_provider_members_and_custom_permissions(tmp_path):
+    cfg = {
+        "FOW_ENV": "test",
+        "FOW_MOCK_AUTH_ENABLED": "true",
+        "FOW_MOCK_AUTH_TENANT": "mock-corp",
+        "FOW_MOCK_AUTH_TEAM_ID": "sandbox",
+        "FOW_MOCK_AUTH_USER_ID": "mock-user",
+        "FOW_MOCK_AUTH_ROLE": "reader",
+        "FOW_MOCK_AUTH_PERMISSIONS": "read,download",
+    }
+    members = {
+        "configured-user": {
+            "corpId": "mock-corp",
+            "team": "sandbox",
+            "handle": "configured-user",
+            "role": "author",
+        },
+        "other-user": {
+            "corpId": "other-corp",
+            "team": "sandbox",
+            "handle": "other-user",
+            "role": "author",
+        },
+    }
+    hub = Hub(tmp_path / "team.db", cfg, members)
+    try:
+        result = hub.finish(hub.start())
+        principal = result["principal"]
+        assert principal["role"] == "reader"
+        assert principal["permissions"] == ["download", "read"]
+        assert hub._team_member_ids("sandbox") == {principal["member"]}
+        assert hub.teams(result["token"], "sandbox")["members"] == [
+            {
+                "memberId": principal["member"],
+                "handle": "mock-user",
+                "role": "reader",
+            }
+        ]
+    finally:
+        hub.db.close()
+

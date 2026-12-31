@@ -197,6 +197,7 @@ class AuthProvider:
 
     name = "unknown"
     tenant_id = ""
+    team_members_are_authoritative = False
 
     def ready(self):
         raise NotImplementedError
@@ -319,6 +320,7 @@ class MockAuthProvider(AuthProvider):
     """Deterministic login provider for development and test environments only."""
 
     name = "mock"
+    team_members_are_authoritative = True
 
     def __init__(self, cfg, pending, sessions, *, tenant_id):
         self.cfg = cfg
@@ -921,6 +923,9 @@ class Hub:
             raise ValueError("editors must not contain duplicates")
 
     def _team_member_ids(self, team):
+        provider_members = self.auth_provider.team_members(team)
+        if self.auth_provider.team_members_are_authoritative:
+            return {member["member"] for member in provider_members}
         result = {
             key(self.corp + "\0" + uid)
             for uid, entry in self.members.items()
@@ -929,7 +934,7 @@ class Hub:
             and entry.get("handle")
             and entry.get("role") in ("reader", "author", "publisher")
         }
-        result.update(member["member"] for member in self.auth_provider.team_members(team))
+        result.update(member["member"] for member in provider_members)
         return result
 
     def _bot_editors(self, row):
@@ -1498,18 +1503,29 @@ class Hub:
         }
         if team_id is None:
             return {"teams": [team]}
-        members = []
-        for uid, entry in self.members.items():
-            if entry.get("teamId", entry.get("team")) == p["teamId"] and entry.get("corpId") == self.corp:
-                members.append({"memberId": key(self.corp + "\0" + uid), "handle": entry.get("handle"), "role": entry.get("role")})
-        members.extend(
-            {
-                "memberId": member["member"],
-                "handle": member["handle"],
-                "role": member["role"],
-            }
-            for member in self.auth_provider.team_members(p["teamId"])
-        )
+        provider_members = self.auth_provider.team_members(p["teamId"])
+        if self.auth_provider.team_members_are_authoritative:
+            members = [
+                {
+                    "memberId": member["member"],
+                    "handle": member["handle"],
+                    "role": member["role"],
+                }
+                for member in provider_members
+            ]
+        else:
+            members = []
+            for uid, entry in self.members.items():
+                if entry.get("teamId", entry.get("team")) == p["teamId"] and entry.get("corpId") == self.corp:
+                    members.append({"memberId": key(self.corp + "\0" + uid), "handle": entry.get("handle"), "role": entry.get("role")})
+            members.extend(
+                {
+                    "memberId": member["member"],
+                    "handle": member["handle"],
+                    "role": member["role"],
+                }
+                for member in provider_members
+            )
         return {**team, "members": members}
 
     @staticmethod
