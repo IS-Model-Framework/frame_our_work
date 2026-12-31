@@ -1408,10 +1408,6 @@ class Hub:
                FROM fow_run_index i
                LEFT JOIN run_runs r ON r.corp=i.corp AND r.team=i.team AND r.run_id=i.run_id
                WHERE i.corp=? AND i.team=? AND i.project_id=?
-                 AND NOT EXISTS (
-                     SELECT 1 FROM fow_migration_pending m
-                     WHERE m.corp=i.corp AND m.team=i.team AND m.run_id=i.run_id
-                 )
                ORDER BY i.updated DESC""",
             (self.corp, p["team"], project_id),
         ).fetchall()
@@ -1609,7 +1605,7 @@ class Hub:
         data.update(payload or {})
         project_id = str(data.get("projectId") or data.get("project_id") or "").strip() or None
         task_id = str(data.get("taskId") or data.get("task_id") or "").strip() or None
-        parent_ok = True
+        parent_ok = bool(project_id or task_id)
         if project_id:
             parent_ok = bool(self.db.execute(
                 "SELECT 1 FROM fow_projects WHERE corp=? AND team=? AND project_id=?",
@@ -1621,6 +1617,8 @@ class Hub:
                 (self.corp, principal["team"], task_id),
             ).fetchone()
             parent_ok = bool(task) and parent_ok and (not project_id or task["project_id"] == project_id)
+        case_id = str(data.get("caseId") or data.get("case_id") or "").strip() or None
+        attempt_id = str(data.get("attemptId") or data.get("attempt_id") or "").strip() or None
         with self.changed, self.db:
             self.db.execute(
                 """INSERT INTO fow_run_index(corp,team,project_id,task_id,run_id,case_id,attempt_id,updated)
@@ -1631,8 +1629,8 @@ class Hub:
                     case_id=COALESCE(excluded.case_id,fow_run_index.case_id),
                     attempt_id=COALESCE(excluded.attempt_id,fow_run_index.attempt_id),
                     updated=excluded.updated""",
-                (self.corp, principal["team"], data.get("projectId"), data.get("taskId"), run_id,
-                 data.get("caseId"), data.get("attemptId"), utc_now()),
+                (self.corp, principal["team"], project_id, task_id, run_id,
+                 case_id, attempt_id, utc_now()),
             )
             if not parent_ok:
                 self.db.execute(

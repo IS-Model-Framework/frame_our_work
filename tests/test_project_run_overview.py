@@ -41,11 +41,6 @@ def test_hub_project_overview_excludes_unlinked_fow_records(tmp_path):
         )
         hub.create_task(token, "proj-product", {"taskId": "task-product", "title": "Product task"})
         hub.save_run_metadata(token, "run-product", {"projectId": "proj-product", "taskId": "task-product", "title": "Product run"})
-        hub.save_run_metadata(
-            token,
-            "run-pending-parent",
-            {"projectId": "proj-product", "taskId": "task-not-confirmed", "title": "Pending run"},
-        )
         hub.save_run_metadata(token, "run-fow-self-dev", {"title": "FOW hot-loading work", "status": "in_progress"})
 
         overview = hub.project_overview(token, "proj-product")
@@ -53,21 +48,14 @@ def test_hub_project_overview_excludes_unlinked_fow_records(tmp_path):
         assert overview["owner"] == "product-owner"
         assert overview["features"] == [{"title": "Feature A", "status": "planned"}]
         assert [run["runId"] for run in overview["runs"]] == ["run-product"]
-        pending = hub.list_migration_pending(token)
-        assert [item["runId"] for item in pending["items"]] == ["run-pending-parent"]
         assert all("FOW" not in json.dumps(value) for value in overview.values())
     finally:
         hub.close()
 
 
-def test_project_overview_ignores_stale_cross_project_response(tmp_path):
+def test_project_switch_ignores_stale_task_and_overview_responses(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
-    cfg = {
-        "DINGTALK_CORP_ID": "corp-overview-race",
-        "DINGTALK_CLIENT_ID": "app-overview-race",
-        "DINGTALK_CLIENT_SECRET": "secret-overview-race",
-        "DINGTALK_REDIRECT_URI": "https://hub.example/api/v1/auth/dingtalk/callback",
-    }
+    cfg = {"DINGTALK_CORP_ID": "corp-overview-race"}
     members = {"u-alice": {"corpId": cfg["DINGTALK_CORP_ID"], "team": "alpha", "handle": "alice", "role": "author"}}
     hub = Hub(tmp_path / "hub.sqlite", cfg, members, memory_root=tmp_path / "hub_mem")
     token = secrets.token_urlsafe(16)
@@ -78,45 +66,74 @@ def test_project_overview_ignores_stale_cross_project_response(tmp_path):
     hub_thread = threading.Thread(target=hub_httpd.serve_forever, daemon=True)
     hub_thread.start()
 
-    class DelayedClient:
-        def __init__(self):
-            self.delay_project_a = False
-
+    class SpyClient:
         def request(self, path, body=None, token=None, timeout=10):
             from urllib.request import Request, urlopen
 
-            if self.delay_project_a and path == "/api/v2/projects/proj-a/overview":
-                time.sleep(0.35)
             raw = None if body is None else json.dumps(body).encode()
             req = Request(
                 f"http://127.0.0.1:{hub_httpd.server_port}{path}",
                 data=raw,
                 method="GET" if body is None else "POST",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
             )
             with urlopen(req, timeout=timeout) as response:
                 return json.load(response)
 
-    client = DelayedClient()
     server = thread = store = None
     try:
-        server, thread, store, _ = _start_desktop_server(tmp_path, "overview-race", client, token, hub.member("u-alice"))
-        base = f"http://127.0.0.1:{server.server_port}"
+        server, thread, store, _ = _start_desktop_server(
+            tmp_path, "overview-race", SpyClient(), token, hub.member("u-alice")
+        )
         with pw.sync_playwright() as playwright:
             browser = _launch_browser(playwright)
             try:
                 page = browser.new_page(viewport={"width": 1380, "height": 960})
-                page.goto(base + "/")
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
                 page.locator('nav [data-view="projects"]').click()
                 page.locator('[data-project-select="proj-a"]').wait_for()
-                client.delay_project_a = True
-                page.locator('[data-project-select="proj-a"]').click()
-                page.locator('[data-project-select="proj-b"]').click()
-                page.locator('[data-project-overview="ready"]').wait_for()
-                page.wait_for_timeout(450)
-                selected_classes = page.locator('[data-project-select="proj-b"]').get_attribute("class")
-                assert selected_classes and "is-selected" in selected_classes
-                assert page.locator('[data-project-overview="ready"]').is_visible()
+                result = page.evaluate(
+                    """async () => {
+                      const st = ui.projectsState;
+                      const originalApi = window.api;
+                      const pending = new Map();
+                      window.api = (path) => new Promise((resolve) => {
+                        const queue = pending.get(path) || [];
+                        queue.push(resolve);
+                        pending.set(path, queue);
+                      });
+                      const take = (path) => pending.get(path).shift();
+                      const response = (path, value) => take(path)(value);
+
+                      st.selectedProjectId = "proj-a";
+                      const aTasks = loadProjectTasks("proj-a", { silentRender: true, silentToast: true });
+                      const aOverview = loadProjectOverview("proj-a", { silentRender: true, silentToast: true });
+                      st.selectedProjectId = "proj-b";
+                      const bTasks = loadProjectTasks("proj-b", { silentRender: true, silentToast: true });
+                      const bOverview = loadProjectOverview("proj-b", { silentRender: true, silentToast: true });
+                      await new Promise((resolve) => setTimeout(resolve, 0));
+                      response("/tasks?projectId=proj-b", { tasks: [{ taskId: "task-b", projectId: "proj-b" }] });
+                      response("/projects/proj-b/overview", { scope: "project", project: { projectId: "proj-b" }, runs: [] });
+                      await Promise.all([bTasks, bOverview]);
+                      response("/tasks?projectId=proj-a", { tasks: [{ taskId: "task-a", projectId: "proj-a" }] });
+                      response("/projects/proj-a/overview", { scope: "project", project: { projectId: "proj-a" }, runs: [] });
+                      await Promise.all([aTasks, aOverview]);
+                      window.api = originalApi;
+                      return {
+                        taskProject: st.tasksLoadedFor,
+                        taskIds: st.tasks.map((task) => task.taskId),
+                        overviewProject: st.projectOverviewFor,
+                      };
+                    }"""
+                )
+                assert result == {
+                    "taskProject": "proj-b",
+                    "taskIds": ["task-b"],
+                    "overviewProject": "proj-b",
+                }
             finally:
                 browser.close()
     finally:

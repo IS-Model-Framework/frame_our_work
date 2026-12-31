@@ -99,7 +99,63 @@ def test_legacy_run_index_without_authoritative_parent_stays_pending(tmp_path):
         ).fetchone()
         assert tuple(pending) == ("missing", "legacy-task", "missing_parent")
     finally:
-        server.shutdown(); server.server_close(); hub.db.close()
+        server.shutdown()
+        server.server_close()
+        hub.db.close()
+
+
+def test_pending_run_keeps_attribution_when_legacy_parents_are_added(tmp_path):
+    hub, tokens, server = make_hub(tmp_path)
+    try:
+        payload = {
+            "project_id": "p1",
+            "task_id": "t1",
+            "case_id": "case-1",
+            "attempt_id": "attempt-1",
+        }
+        hub.save_run_metadata(tokens["a"], "legacy-snake-run", payload)
+        pending = hub.db.execute(
+            "SELECT project_id, task_id, reason FROM fow_migration_pending WHERE run_id=?",
+            ("legacy-snake-run",),
+        ).fetchone()
+        assert tuple(pending) == ("p1", "t1", "missing_parent")
+
+        hub.create_project(tokens["a"], {"projectId": "p1", "name": "Project"})
+        hub.create_task(tokens["a"], "p1", {"taskId": "t1", "title": "Task"})
+        hub.save_run_metadata(tokens["a"], "legacy-snake-run", payload)
+
+        assert hub.db.execute(
+            "SELECT 1 FROM fow_migration_pending WHERE run_id=?", ("legacy-snake-run",)
+        ).fetchone() is None
+        index = hub.db.execute(
+            "SELECT project_id, task_id, case_id, attempt_id FROM fow_run_index WHERE run_id=?",
+            ("legacy-snake-run",),
+        ).fetchone()
+        assert tuple(index) == ("p1", "t1", "case-1", "attempt-1")
+        overview = hub.project_overview(tokens["a"], "p1")
+        assert [run["runId"] for run in overview["runs"]] == ["legacy-snake-run"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        hub.db.close()
+
+
+def test_unattributed_run_is_visible_as_pending(tmp_path):
+    hub, tokens, server = make_hub(tmp_path)
+    try:
+        hub.save_run_metadata(tokens["a"], "unattributed-run", {"title": "Needs attribution"})
+        pending = hub.list_migration_pending(tokens["a"])
+        assert len(pending["items"]) == 1
+        assert pending["items"][0]["runId"] == "unattributed-run"
+        assert pending["items"][0]["projectId"] is None
+        assert pending["items"][0]["taskId"] is None
+        assert pending["items"][0]["reason"] == "missing_parent"
+    finally:
+        server.shutdown()
+        server.server_close()
+        hub.db.close()
+
+
 def test_desktop_team_proxies_pending_migrations_pagination_and_errors(tmp_path):
     hub, tokens, server = make_hub(tmp_path)
     desktop, client, store = desktop_for(hub, tokens, server)

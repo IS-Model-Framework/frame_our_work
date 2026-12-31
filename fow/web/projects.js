@@ -24,7 +24,8 @@ function ensureProjectsState() {
       projectOverviewFor: null,
       projectOverviewLoading: false,
       projectOverviewError: null,
-      projectOverviewRequestId: 0,
+      projectTasksRequest: 0,
+      projectOverviewRequest: 0,
       createProjectOpen: false,
       createProjectError: null,
       projectDraft: { name: "", projectId: "", status: "active" },
@@ -51,33 +52,34 @@ function ensureProjectsState() {
 async function loadProjectOverview(projectId, opts = {}) {
   const st = ensureProjectsState();
   if (!isProjectsTeamMode() || !projectId) {
-    st.projectOverviewRequestId += 1;
     st.projectOverview = null;
     st.projectOverviewFor = null;
-    st.projectOverviewLoading = false;
     st.projectOverviewError = null;
     return;
   }
-  const requestId = ++st.projectOverviewRequestId;
+  const request = ++st.projectOverviewRequest;
+  const isCurrent = () =>
+    request === st.projectOverviewRequest && st.selectedProjectId === projectId;
   st.projectOverviewLoading = true;
   if (!opts.keepError) st.projectOverviewError = null;
   if (ui.view === "projects" && !opts.silentRender) render();
   try {
     const overview = await api(`/projects/${encodeURIComponent(projectId)}/overview`);
-    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
-    st.projectOverview = overview;
-    st.projectOverviewFor = projectId;
-    st.projectOverviewError = null;
+    if (isCurrent()) {
+      st.projectOverview = overview;
+      st.projectOverviewFor = projectId;
+      st.projectOverviewError = null;
+    }
   } catch (err) {
-    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
-    st.projectOverviewError = err;
-    if (!opts.silentToast) {
+    if (isCurrent()) st.projectOverviewError = err;
+    if (isCurrent() && !opts.silentToast) {
       window.fowFeedback?.toastError?.(err, { title: "Project Overview load failed" });
     }
   } finally {
-    if (requestId !== st.projectOverviewRequestId || st.selectedProjectId !== projectId) return;
-    st.projectOverviewLoading = false;
-    if (ui.view === "projects" && !opts.silentRender) render();
+    if (isCurrent()) {
+      st.projectOverviewLoading = false;
+      if (ui.view === "projects" && !opts.silentRender) render();
+    }
   }
 }
 
@@ -155,6 +157,9 @@ async function loadProjectTasks(projectId, opts = {}) {
       st.projectOverviewError = null;
     return;
   }
+  const request = ++st.projectTasksRequest;
+  const isCurrent = () =>
+    request === st.projectTasksRequest && st.selectedProjectId === projectId;
   st.tasksLoading = true;
   if (!opts.keepError) st.tasksError = null;
   if (ui.view === "projects" && !opts.silentRender) render();
@@ -168,17 +173,21 @@ async function loadProjectTasks(projectId, opts = {}) {
         (t.projectId === projectId ||
           (isPendingParentItem(t) && (!t.projectId || t.projectId === projectId))),
     );
-    st.tasks = scoped;
-    st.tasksLoadedFor = projectId;
-    st.tasksError = null;
+    if (isCurrent()) {
+      st.tasks = scoped;
+      st.tasksLoadedFor = projectId;
+      st.tasksError = null;
+    }
   } catch (err) {
-    st.tasksError = err;
-    if (!opts.silentToast) {
+    if (isCurrent()) st.tasksError = err;
+    if (isCurrent() && !opts.silentToast) {
       window.fowFeedback?.toastError?.(err, { title: "读取项目任务失败" });
     }
   } finally {
-    st.tasksLoading = false;
-    if (ui.view === "projects" && !opts.silentRender) render();
+    if (isCurrent()) {
+      st.tasksLoading = false;
+      if (ui.view === "projects" && !opts.silentRender) render();
+    }
   }
 }
 
@@ -767,10 +776,6 @@ async function handleProjectsAction(el) {
     st.selectedProjectId = pid;
     st.createTaskError = null;
     st.tasksError = null;
-    st.projectOverviewRequestId += 1;
-    st.projectOverview = null;
-    st.projectOverviewFor = null;
-    st.projectOverviewLoading = false;
     st.projectOverviewError = null;
     render();
     await Promise.all([loadProjectTasks(pid), loadProjectOverview(pid)]);
