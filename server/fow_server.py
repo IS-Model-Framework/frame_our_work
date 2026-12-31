@@ -1408,6 +1408,10 @@ class Hub:
                FROM fow_run_index i
                LEFT JOIN run_runs r ON r.corp=i.corp AND r.team=i.team AND r.run_id=i.run_id
                WHERE i.corp=? AND i.team=? AND i.project_id=?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM fow_migration_pending p
+                     WHERE p.corp=i.corp AND p.team=i.team AND p.run_id=i.run_id
+                 )
                ORDER BY i.updated DESC""",
             (self.corp, p["team"], project_id),
         ).fetchall()

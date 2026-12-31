@@ -53,6 +53,34 @@ def test_hub_project_overview_excludes_unlinked_fow_records(tmp_path):
         hub.close()
 
 
+def test_hub_project_overview_excludes_pending_orphan_index(tmp_path):
+    cfg = {"DINGTALK_CORP_ID": "corp-overview-pending"}
+    members = {"u-alice": {"corpId": cfg["DINGTALK_CORP_ID"], "team": "alpha", "handle": "alice", "role": "author"}}
+    hub = Hub(tmp_path / "hub.sqlite", cfg, members, memory_root=tmp_path / "hub_mem")
+    token = secrets.token_urlsafe(16)
+    hub.sessions[key(token)] = ("u-alice", time.time() + 600)
+    try:
+        hub.create_project(token, {"projectId": "proj-product", "name": "Product project"})
+        hub.save_run_metadata(
+            token,
+            "run-pending-orphan",
+            {"projectId": "proj-product", "taskId": "missing-task", "title": "Orphan run"},
+        )
+
+        pending = hub.db.execute(
+            "SELECT reason FROM fow_migration_pending WHERE run_id=?",
+            ("run-pending-orphan",),
+        ).fetchone()
+        assert pending["reason"] == "missing_parent"
+        assert hub.db.execute(
+            "SELECT project_id FROM fow_run_index WHERE run_id=?",
+            ("run-pending-orphan",),
+        ).fetchone()["project_id"] == "proj-product"
+        assert hub.project_overview(token, "proj-product")["runs"] == []
+    finally:
+        hub.close()
+
+
 def test_project_switch_ignores_stale_task_and_overview_responses(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
     cfg = {"DINGTALK_CORP_ID": "corp-overview-race"}
