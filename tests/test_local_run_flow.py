@@ -514,7 +514,7 @@ def test_local_run_ui_end_to_end_walkthrough_and_blocked_cancel(tmp_path, monkey
                 capture(page, "02_draft_confirm")
 
                 # Confirm & Freeze contract
-                page.locator('[data-action="freeze"]').click()
+                page.locator('[data-action="freeze"]').first.click()
                 page.locator('[data-local-run-detail="true"]').wait_for()
                 assert "待启动" in page.locator("[data-run-phase]").inner_text()
 
@@ -562,8 +562,8 @@ def test_local_run_ui_end_to_end_walkthrough_and_blocked_cancel(tmp_path, monkey
                 page.locator('#create button[type="submit"]:enabled').wait_for()
                 page.locator('#create button[type="submit"]').click()
 
-                page.locator('[data-action="freeze"]').wait_for()
-                page.locator('[data-action="freeze"]').click()
+                page.locator('[data-action="freeze"]').first.wait_for()
+                page.locator('[data-action="freeze"]').first.click()
                 page.locator('[data-action="start"]').wait_for()
                 page.locator('[data-action="start"]').click()
 
