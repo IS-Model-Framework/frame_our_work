@@ -808,6 +808,7 @@ function draftView(w) {
       </div>
     </div>
     ${runMetaStrip(w)}
+    ${renderCancelConfirm(w)}
     ${renderHumanGateBar(w)}
     ${renderRunContext(w)}
     <div class="draft-strip">

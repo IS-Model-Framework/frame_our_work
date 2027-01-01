@@ -241,6 +241,11 @@ def test_local_run_lifecycle_pause_resume_result_and_artifacts(tmp_path):
         assert st == 200, frozen
         assert frozen["status"] == "contract_frozen"
 
+        # Results are unavailable until execution reaches human acceptance.
+        st, err = api.dispatch("GET", f"/api/v2/works/{wid}/result", None)
+        assert st == 409
+        assert "人工验收" in err["error"]
+
         # 3. Start -> preflight succeeds synchronously, background waits on interval
         st, started = api.dispatch(
             "POST", f"/api/v2/works/{wid}/start", {"version": frozen["version"]}
@@ -426,6 +431,81 @@ def test_local_run_blocked_reason_recovery_and_cancel(tmp_path):
         stub.close()
 
 
+def test_local_run_preflight_rejects_dirty_tree_and_revision_drift(tmp_path):
+    repo, branches = _make_git_repo(tmp_path)
+    store = FowStore(tmp_path / "preflight-boundaries.db")
+    api = FowApi(store, actor="boundary-check")
+    api.executor.providers = providers.Providers(tmp_path)
+
+    def freeze(title: str):
+        st, draft = api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "profile": LOCAL_RUN_PROFILE,
+                "title": title,
+                "objective": "Check local preflight boundary",
+                "repo": str(repo),
+                "branch": "main",
+                "workflow": "local-agent-verify",
+                "acceptanceCriteria": "Repository must remain clean and unchanged",
+                "agent": {"id": "unconfigured-agent"},
+            },
+        )
+        assert st == 201, draft
+        wid = draft["work_id"]
+        st, frozen = api.dispatch(
+            "POST",
+            f"/api/v2/works/{wid}/contract/freeze",
+            {"confirmed": True, "digest": draft["draft"]["digest"], "version": draft["version"]},
+        )
+        assert st == 200, frozen
+        return wid, frozen
+
+    try:
+        dirty_wid, dirty_frozen = freeze("Dirty tree is rejected")
+        (repo / "README.md").write_text("# Changed after freeze\n", encoding="utf-8")
+        st, blocked = api.dispatch(
+            "POST", f"/api/v2/works/{dirty_wid}/start", {"version": dirty_frozen["version"]}
+        )
+        assert st == 202
+        dirty_info = next(e["payload"] for e in reversed(blocked["evidence"]) if e["kind"] == "blocked")
+        assert blocked["status"] == "blocked"
+        assert dirty_info["code"] == "repo_dirty"
+        assert "uncommitted" in dirty_info["reason"]
+        assert "changedFiles=1" in dirty_info["detail"]
+
+        _git(repo, "restore", "README.md")
+        drift_wid, drift_frozen = freeze("Revision drift is rejected")
+        (repo / "README.md").write_text("# New committed revision\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(
+            repo,
+            "-c",
+            "user.name=fow-test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "revision drift",
+        )
+        st, blocked = api.dispatch(
+            "POST", f"/api/v2/works/{drift_wid}/start", {"version": drift_frozen["version"]}
+        )
+        assert st == 202
+        drift_info = next(e["payload"] for e in reversed(blocked["evidence"]) if e["kind"] == "blocked")
+        assert blocked["status"] == "blocked"
+        assert drift_info["code"] == "revision_changed"
+        assert "revision changed" in drift_info["reason"]
+        assert branches["main"] in drift_info["detail"]
+        assert "current=" in drift_info["detail"]
+    finally:
+        api.executor.close()
+        store.close()
+
+
 def test_local_run_ui_end_to_end_walkthrough_and_blocked_cancel(tmp_path, monkeypatch):
     pw = pytest.importorskip("playwright.sync_api")
     repo, _ = _make_git_repo(tmp_path, "local-demo-repo")
@@ -576,8 +656,10 @@ def test_local_run_ui_end_to_end_walkthrough_and_blocked_cancel(tmp_path, monkey
                 assert not page.locator('[data-agent-result="true"]').count()
                 capture(page, "05_blocked_reason")
 
-                # Cancel the blocked run via UI modal
+                # Cancel the blocked run via inline page confirmation
                 page.locator('.heading [data-action="cancel-run"]').click()
+                page.locator('[data-cancel-confirm="true"]').wait_for()
+                assert not page.locator("dialog[open]").count()
                 page.locator("#cancel-run-reason").wait_for()
                 page.locator("#cancel-run-reason").fill("API Key 鉴权未通过，取消本次运行")
                 page.locator('[data-action="confirm-cancel-run"]').click()

@@ -1954,6 +1954,22 @@
   color: var(--ink-2);
 }
 
+.inline-confirm {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+}
+
+.inline-confirm label {
+  display: grid;
+  gap: 5px;
+  max-width: 620px;
+}
+
 .run-logs-panel,
 .local-result-card {
   margin: 14px 0;

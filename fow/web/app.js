@@ -91,6 +91,7 @@ const ui = {
   monitorLoaded: false,
   localRepos: null,
   inspectedRepo: null,
+  cancelConfirmWorkId: null,
 };
 const LOCAL_RUN = "local-agent-run-v1",
   CPU = "numpy-attention-v1",
@@ -845,6 +846,21 @@ function renderBlockedBanner(w) {
   </section>`;
 }
 
+function renderCancelConfirm(w) {
+  if (!w || ui.cancelConfirmWorkId !== w.work_id) return "";
+  return `<section class="inline-confirm" data-cancel-confirm="true" role="alert">
+    <div>
+      <strong>确认取消当前运行？</strong>
+      <p>取消后将停止执行并保留现有日志与产物，不能再恢复运行。</p>
+    </div>
+    <label>取消原因（可选）<input id="cancel-run-reason" maxlength="300" placeholder="例如：需要切换分支或调整验收标准"></label>
+    <div class="actions">
+      <button type="button" data-action="dismiss-cancel-run">返回</button>
+      <button type="button" class="primary" data-action="confirm-cancel-run">${icon("ban")}确认取消运行</button>
+    </div>
+  </section>`;
+}
+
 function renderRunLogsPanel(w) {
   if (!w || w.teamRecord) return "";
   const live = ensureRunLiveState(w.work_id);
@@ -973,6 +989,7 @@ function localRunDetail(w) {
       <div class="actions">${localRunControls(w)}</div>
     </div>
     ${runMetaStrip(w)}
+    ${renderCancelConfirm(w)}
     ${renderBlockedBanner(w)}
     ${renderHumanGateBar(w)}
     <nav class="tabs" role="tablist" aria-label="运行详情">${tabs
@@ -1665,12 +1682,22 @@ async function handle(el) {
     case "pause":
       return command(name);
     case "cancel-run":
+      if (isLocalRun(w)) {
+        ui.cancelConfirmWorkId = w.work_id;
+        render();
+        requestAnimationFrame(() => $("#cancel-run-reason")?.focus());
+        return;
+      }
       return modal(
         "取消当前运行",
         `<p>取消 <code>${esc(w.work_id)}</code> 后将停止执行并保留现有日志与产物，不能再恢复运行。</p><label>取消原因（可选）<input id="cancel-run-reason" maxlength="300" placeholder="例如：需要切换分支或调整验收标准"></label>`,
         btn("close", "返回") + btn("confirm-cancel-run", "确认取消运行", "ban", "primary"),
       );
+    case "dismiss-cancel-run":
+      ui.cancelConfirmWorkId = null;
+      return render();
     case "confirm-cancel-run":
+      ui.cancelConfirmWorkId = null;
       return command("cancel", {
         version: w.version,
         reason: $("#cancel-run-reason")?.value?.trim() || "用户手动取消",

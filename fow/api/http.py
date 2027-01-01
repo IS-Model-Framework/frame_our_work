@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .. import bots, local_run, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
-from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
+from ..domain import ACCEPTANCE_MODES, WorkStatus, canonical_json, digest_json, utc_now
 from ..execution_gates import ExecutionGate, GateState, RollbackPlan
 from ..executor import LocalExecutor
 from ..hot_loading import HotLoadRegistry
@@ -838,6 +838,13 @@ class FowApi:
         ):
             return 200, {"prompt": search.brief(work)}
         if method == "GET" and action == "result" and work["contract"]:
+            if local_run.is_work(work) and work["status"] not in {
+                WorkStatus.WAITING_APPROVAL.value,
+                WorkStatus.ARCHIVED.value,
+            }:
+                raise StoreError(
+                    "本地运行仅在执行完成并等待人工验收或已归档后提供结果。"
+                )
             return 200, workflow.artifact(work)
         if method == "POST" and action == "save-template":
             with self.store.write():

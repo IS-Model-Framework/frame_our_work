@@ -727,6 +727,30 @@ class LocalRunRuntime:
                 remediation="请恢复该本地分支或新建任务选择现有分支。",
             )
 
+        if contract.get("invariants", {}).get("requireCleanPreflight"):
+            if repo_info.get("dirty"):
+                return self._block(
+                    wid,
+                    expected_status=WorkStatus.CONTRACT_FROZEN,
+                    code="repo_dirty",
+                    phase="preflight",
+                    reason="Preflight rejected: repository has uncommitted changes.",
+                    detail=f"changedFiles={repo_info.get('changedFiles', 0)}, repo={repo_path}",
+                    remediation="Commit or discard the working-tree changes, then resume the run.",
+                )
+            current_revision = repo_info["branches"].get(branch)
+            frozen_revision = contract.get("base_revision")
+            if current_revision != frozen_revision:
+                return self._block(
+                    wid,
+                    expected_status=WorkStatus.CONTRACT_FROZEN,
+                    code="revision_changed",
+                    phase="preflight",
+                    reason="Preflight rejected: target branch revision changed after contract freeze.",
+                    detail=f"frozen={frozen_revision}, current={current_revision}, branch={branch}",
+                    remediation="Create a new run for the current branch revision, then resume.",
+                )
+
         sources = self.providers.sources()
         agent_id = agent.get("id")
         agent_model = agent.get("model")
