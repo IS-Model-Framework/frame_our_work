@@ -556,6 +556,7 @@ class LocalRunRuntime:
             custom_entry = _resolve_custom_workflow(self.store, work["team_id"], workflow_id)
             if custom_entry is None:
                 raise StoreError(f"未找到所选工作流：{workflow_id}")
+            raise StoreError("本地运行暂不支持自定义工作流，请选择内置工作流。")
 
         criteria = str(data.get("acceptanceCriteria") or "").strip()
         if not criteria:

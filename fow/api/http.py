@@ -1016,6 +1016,8 @@ class FowApi:
             if action in ("approve", "archive"):
                 if set(data) - {"comment", "confirmed"}:
                     raise ValueError("此操作包含不支持的参数。")
+                if data.get("confirmed") is not True:
+                    raise StoreError("人工确认必须明确为 true 后才能归档。")
                 return 200, self.local_run.approve(
                     wid, self.actor, str(data.get("comment") or "")
                 )

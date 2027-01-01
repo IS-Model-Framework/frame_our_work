@@ -298,9 +298,16 @@ def test_local_run_lifecycle_pause_resume_result_and_artifacts(tmp_path):
         assert st == 200
         assert "已核对冻结分支提交" in out_art["content"]
 
+        # Explicit confirmation is required and rejected requests leave the run waiting.
+        for action, payload in (("approve", {}), ("archive", {"confirmed": False})):
+            st, rejected = api.dispatch("POST", f"/api/v2/works/{wid}/{action}", payload)
+            assert st == 409
+            assert "true" in rejected["error"]
+            assert store.get_work(wid)["status"] == "waiting_approval"
+
         # 7. Human Confirmation -> Archived
         st, archived = api.dispatch(
-            "POST", f"/api/v2/works/{wid}/approve", {"confirmed": True, "comment": "人工验收通过"}
+            "POST", f"/api/v2/works/{wid}/archive", {"confirmed": True, "comment": "人工验收通过"}
         )
         assert st == 200
         assert archived["status"] == "archived"
