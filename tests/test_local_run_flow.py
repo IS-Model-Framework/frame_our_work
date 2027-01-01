@@ -80,6 +80,9 @@ class _LocalModelStub:
             "- 建议逐项确认日志、合同摘要与产物后完成人工归档。\n"
         )
         self.requests: list[dict] = []
+        self.block_requests = False
+        self.request_entered = threading.Event()
+        self.release_request = threading.Event()
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -90,6 +93,9 @@ class _LocalModelStub:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
                 stub.requests.append({"path": self.path, "body": body})
+                if stub.block_requests:
+                    stub.request_entered.set()
+                    stub.release_request.wait(10)
                 if stub.status_code != 200:
                     payload = json.dumps({"error": {"message": "unauthorized api key"}}).encode()
                     self.send_response(stub.status_code)
@@ -312,6 +318,94 @@ def test_local_run_lifecycle_pause_resume_result_and_artifacts(tmp_path):
         assert st == 200
         assert archived["status"] == "archived"
     finally:
+        api.executor.close()
+        store.close()
+        stub.close()
+
+
+def test_local_run_agent_call_does_not_hold_store_lock_or_commit_late_result(tmp_path):
+    repo, _ = _make_git_repo(tmp_path)
+    stub = _LocalModelStub()
+    stub.block_requests = True
+    store = FowStore(tmp_path / "agent-lock.db")
+    api = FowApi(store, actor="lock-check")
+    api.executor.providers = providers.Providers(tmp_path)
+    api.executor.interval = 0
+    provider_id = api.executor.providers.add(
+        {
+            "base": stub.base_url,
+            "model": "local-lock-agent",
+            "wire": "chat",
+            "apiKey": "test-local-key",
+        }
+    )
+    cancel_result = {}
+    cancel_done = threading.Event()
+    progress_result = {}
+    progress_done = threading.Event()
+
+    try:
+        st, draft = api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "profile": LOCAL_RUN_PROFILE,
+                "title": "Agent lock boundary",
+                "objective": "Keep store responsive while Agent waits",
+                "repo": str(repo),
+                "branch": "feat/reference",
+                "workflow": "local-agent-verify",
+                "acceptanceCriteria": "Agent output must be recorded",
+                "agent": {"id": provider_id, "model": "local-lock-agent"},
+            },
+        )
+        assert st == 201, draft
+        wid = draft["work_id"]
+        st, frozen = api.dispatch(
+            "POST",
+            f"/api/v2/works/{wid}/contract/freeze",
+            {"confirmed": True, "digest": draft["draft"]["digest"], "version": draft["version"]},
+        )
+        assert st == 200, frozen
+
+        st, started = api.dispatch(
+            "POST", f"/api/v2/works/{wid}/start", {"version": frozen["version"]}
+        )
+        assert st == 202, started
+        assert stub.request_entered.wait(5)
+
+        def read_progress():
+            progress_result["value"] = api.dispatch("GET", f"/api/v2/works/{wid}/progress", None)
+            progress_done.set()
+
+        threading.Thread(target=read_progress, daemon=True).start()
+        assert progress_done.wait(1), "progress read blocked while Agent call was waiting"
+        assert progress_result["value"][0] == 200
+        assert progress_result["value"][1]["work"]["status"] == "baseline_ready"
+
+        def cancel_run():
+            cancel_result["value"] = api.dispatch(
+                "POST", f"/api/v2/works/{wid}/cancel", {"reason": "cancel while Agent waits"}
+            )
+            cancel_done.set()
+
+        cancel_thread = threading.Thread(target=cancel_run, daemon=True)
+        cancel_thread.start()
+        try:
+            assert cancel_done.wait(3), "cancel write blocked while Agent call was waiting"
+        finally:
+            stub.release_request.set()
+            cancel_thread.join(5)
+
+        assert cancel_result["value"][0] == 200
+        assert cancel_result["value"][1]["status"] == "cancelled"
+        if api.executor.worker:
+            api.executor.worker.join(5)
+        cancelled = store.get_work(wid)
+        assert cancelled["status"] == "cancelled"
+        assert not any(e["kind"] in {"model_call", "agent_output"} for e in cancelled["evidence"])
+    finally:
+        stub.release_request.set()
         api.executor.close()
         store.close()
         stub.close()

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from .domain import (
     RepositoryBinding,
@@ -821,16 +822,50 @@ class LocalRunRuntime:
             wid, WorkStatus.BASELINE_READY, expected=(WorkStatus.CONTRACT_FROZEN,)
         )
 
-    def _agent_exec(self, work: dict[str, Any]) -> dict[str, Any]:
+    def _active_agent_work(
+        self, wid: str, version: int, execution_id: str
+    ) -> dict[str, Any] | None:
+        with self.store.read():
+            work = self.store.get_work(wid)
+            if work["status"] != WorkStatus.BASELINE_READY.value or work["version"] != version:
+                return None
+            for evidence in reversed(work["evidence"]):
+                if evidence["kind"] != "agent_intent":
+                    continue
+                payload = evidence["payload"]
+                if (
+                    payload.get("version") == version
+                    and payload.get("executionId") == execution_id
+                ):
+                    return work
+                return None
+        return None
+
+    def _block_agent_if_active(
+        self, wid: str, version: int, execution_id: str, **details: Any
+    ) -> dict[str, Any]:
+        with self.store.write():
+            if self._active_agent_work(wid, version, execution_id) is None:
+                return self.store.get_work(wid)
+            return self._block(wid, **details)
+
+    def _agent_exec(
+        self, work: dict[str, Any], execution_id: str, version: int
+    ) -> dict[str, Any]:
         wid = work["work_id"]
+        active = self._active_agent_work(wid, version, execution_id)
+        if active is None:
+            return self.store.get_work(wid)
         contract = work["contract"]
         wl = contract["workload"]
         agent = wl["agent"]
         sources = self.providers.sources()
         source = sources.get(agent.get("id"))
         if not source or not agent.get("model") or agent["model"] not in source.get("models", ()):
-            return self._block(
+            return self._block_agent_if_active(
                 wid,
+                version,
+                execution_id,
                 expected_status=WorkStatus.BASELINE_READY,
                 code="agent_unavailable",
                 phase="agent_exec",
@@ -864,6 +899,7 @@ class LocalRunRuntime:
         )
         started = monotonic()
         record: dict[str, Any] = {
+            "executionId": execution_id,
             "round": 1,
             "stage": "agent_exec",
             "provider": source["label"],
@@ -883,9 +919,14 @@ class LocalRunRuntime:
         except Exception as exc:
             record["elapsedMs"] = round((monotonic() - started) * 1000)
             record["error"] = str(exc)
-            self.store.add_evidence(wid, "model_call", record, trusted=False)
-            return self._block(
+            with self.store.write():
+                if self._active_agent_work(wid, version, execution_id) is None:
+                    return self.store.get_work(wid)
+                self.store.add_evidence(wid, "model_call", record, trusted=False)
+            return self._block_agent_if_active(
                 wid,
+                version,
+                execution_id,
                 expected_status=WorkStatus.BASELINE_READY,
                 code="agent_invocation_failed",
                 phase="agent_exec",
@@ -894,26 +935,49 @@ class LocalRunRuntime:
                 remediation="请核对 API Key、模型权限、本机网络或 CLI 登录状态后点击「恢复运行」。",
             )
 
-        self.store.add_evidence(wid, "model_call", record, trusted=False)
-        first_line = next((line.strip() for line in record["output"].splitlines() if line.strip()), "")
-        self.store.add_evidence(
-            wid,
-            "agent_output",
-            {
-                "provider": source["label"],
-                "model": agent["model"],
-                "elapsedMs": record["elapsedMs"],
-                "usage": record["usage"],
-                "summary": first_line[:200],
-                "output": record["output"],
-            },
-            trusted=False,
+        with self.store.write():
+            if self._active_agent_work(wid, version, execution_id) is None:
+                return self.store.get_work(wid)
+            self.store.add_evidence(wid, "model_call", record, trusted=False)
+        return self._persist_agent_success(
+            wid, version, execution_id, contract, source, agent, record
         )
-        stages = [s["id"] for s in (contract["budget"].get("graph") or {}).get("stages", [])]
-        next_status = WorkStatus.VERIFYING if "verify" in stages else WorkStatus.WAITING_APPROVAL
-        return self.store.update_work_status(
-            wid, next_status, expected=(WorkStatus.BASELINE_READY,)
-        )
+
+    def _persist_agent_success(
+        self,
+        wid: str,
+        version: int,
+        execution_id: str,
+        contract: dict[str, Any],
+        source: dict[str, Any],
+        agent: dict[str, Any],
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self.store.write():
+            if self._active_agent_work(wid, version, execution_id) is None:
+                return self.store.get_work(wid)
+            first_line = next(
+                (line.strip() for line in record["output"].splitlines() if line.strip()), ""
+            )
+            self.store.add_evidence(
+                wid,
+                "agent_output",
+                {
+                    "executionId": execution_id,
+                    "provider": source["label"],
+                    "model": agent["model"],
+                    "elapsedMs": record["elapsedMs"],
+                    "usage": record["usage"],
+                    "summary": first_line[:200],
+                    "output": record["output"],
+                },
+                trusted=False,
+            )
+            stages = [s["id"] for s in (contract["budget"].get("graph") or {}).get("stages", [])]
+            next_status = WorkStatus.VERIFYING if "verify" in stages else WorkStatus.WAITING_APPROVAL
+            return self.store.update_work_status(
+                wid, next_status, expected=(WorkStatus.BASELINE_READY,)
+            )
 
     def _verify(self, work: dict[str, Any]) -> dict[str, Any]:
         wid = work["work_id"]
@@ -970,6 +1034,37 @@ class LocalRunRuntime:
 
     def advance(self, work_id: str, version: int, proposal=None) -> dict[str, Any]:
         del proposal
+        with self.store.read():
+            initial = self.store.get_work(work_id)
+        if initial["status"] == WorkStatus.BASELINE_READY.value:
+            with self.store.write():
+                work = self.store.get_work(work_id)
+                if work["version"] != version or work["status"] != WorkStatus.BASELINE_READY.value:
+                    raise StoreError("local run advanced; refresh and retry")
+                contract = work.get("contract")
+                if not contract or contract.get("execution_profile_id") != PROFILE:
+                    raise StoreError("not a local repository run contract")
+                if digest_json(contract) != work["contract_digest"]:
+                    raise StoreError("local run contract digest changed")
+                if any(
+                    evidence["kind"] == "agent_intent"
+                    and evidence["payload"].get("version") == version
+                    for evidence in work["evidence"]
+                ):
+                    raise StoreError("agent execution already scheduled")
+                execution_id = f"agent_{uuid4().hex}"
+                self.store.add_evidence(
+                    work_id,
+                    "agent_intent",
+                    {
+                        "executionId": execution_id,
+                        "version": version,
+                        "phase": "agent_exec",
+                        "at": utc_now(),
+                    },
+                    trusted=False,
+                )
+            return self._agent_exec(work, execution_id, version)
         with self.store.write():
             work = self.store.get_work(work_id)
             if type(version) is not int or work["version"] != version:
@@ -983,7 +1078,7 @@ class LocalRunRuntime:
             if status == WorkStatus.CONTRACT_FROZEN.value:
                 return self._preflight(work)
             if status == WorkStatus.BASELINE_READY.value:
-                return self._agent_exec(work)
+                raise StoreError("agent execution must be scheduled outside the transaction")
             if status == WorkStatus.VERIFYING.value:
                 return self._verify(work)
             raise StoreError(f"当前状态 {status} 不可继续推进。")

@@ -54,6 +54,14 @@ class LocalExecutor:
         ):
             proposal = self.providers.propose(self.store, work)
         start = monotonic()
+        if profile == "local-agent-run-v1":
+            updated = runtime.advance(wid, version, proposal)
+            with self.store.write():
+                self.store.record_step(wid, version, work["status"], 1000 * (monotonic() - start))
+                result = self.store.get_work(wid)
+                if "runGraph" in updated:
+                    result["runGraph"] = updated["runGraph"]
+                return result
         with self.store.write():
             updated = runtime.advance(wid, version, proposal)
             self.store.record_step(wid, version, work["status"], 1000 * (monotonic() - start))
