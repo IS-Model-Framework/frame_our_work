@@ -89,8 +89,11 @@ const ui = {
   invitedRunsByBot: {},
   botsLoaded: false,
   monitorLoaded: false,
+  localRepos: null,
+  inspectedRepo: null,
 };
-const CPU = "numpy-attention-v1",
+const LOCAL_RUN = "local-agent-run-v1",
+  CPU = "numpy-attention-v1",
   SIM = "pallas-sim-v2";
 const titles = {
   settings: "设置",
@@ -109,6 +112,9 @@ const statuses = {
   baseline_ready: "基线就绪",
   searching: "已暂停",
   verifying: "待复测",
+  paused: "已暂停",
+  blocked: "已阻塞",
+  cancelled: "已取消",
   waiting_approval: "待确认",
   archived: "已归档",
   no_winner: "未达标",
@@ -136,6 +142,11 @@ const kinds = {
   verification: "重新验证",
   approval: "确认归档",
   interrupted: "执行中断",
+  paused: "运行暂停",
+  resumed: "恢复运行",
+  blocked: "运行阻塞",
+  cancelled: "运行取消",
+  agent_output: "真实 Agent 输出",
 };
 const names = {
   tile: "分块行数",
@@ -150,8 +161,28 @@ const byId = (id) => ui.works.find((w) => w.work_id === id);
 const current = () => byId(ui.id);
 const cpu = (w) => w.contract?.execution_profile_id === CPU;
 const parent = (w) => w.contract?.workload.parent;
+const isLocalRun = (w) => !!w && specOf(w)?.execution_profile_id === LOCAL_RUN;
+const localRunPhase = (w) => {
+  if (w.status === "draft") return "待审合同";
+  if (w.status === "paused") return "已暂停";
+  if (w.status === "blocked") return "已阻塞";
+  if (w.status === "cancelled") return "已取消";
+  if (w.status === "waiting_approval") return "待人工验收";
+  if (w.status === "archived") return "已完成 · 已归档";
+  if (w.status === "no_winner") return "未通过验收";
+  if (ui.running === w.work_id) {
+    if (w.status === "contract_frozen") return "环境与仓库预检中";
+    if (w.status === "baseline_ready") return "真实 Agent 执行中";
+    if (w.status === "verifying") return "验收标准核对中";
+    return "运行中";
+  }
+  if (w.status === "contract_frozen") return "待启动";
+  if (w.status === "baseline_ready") return "预检通过 · 待 Agent 执行";
+  if (w.status === "verifying") return "待验收核对";
+  return statuses[w.status] || w.status;
+};
 const profile = (w) =>
-  isProton(w) ? "白区 · 仅 CPU" : isLlo(w)
+  isLocalRun(w) ? "本地仓库 · Run" : isProton(w) ? "白区 · 仅 CPU" : isLlo(w)
     ? groupOf(w) === ADAPT
       ? "JAX 兼容"
       : "LLOScope"
@@ -163,15 +194,17 @@ const profile = (w) =>
           ? "CPU 实测"
           : "Pallas 模拟";
 const mode = (w) =>
-  isFlex(w)
-    ? "Flex · Packed16"
-    : cpu(w)
-      ? parent(w)
-        ? "Attention + 输出投影"
-        : "Attention"
-      : "Attention · BF16";
+  isLocalRun(w)
+    ? specOf(w)?.workload?.workflow?.name || "本地工作流"
+    : isFlex(w)
+      ? "Flex · Packed16"
+      : cpu(w)
+        ? parent(w)
+          ? "Attention + 输出投影"
+          : "Attention"
+        : "Attention · BF16";
 const phase = (w) =>
-  isProton(w) ? protonPhase(w) : isFlex(w)
+  isLocalRun(w) ? localRunPhase(w) : isProton(w) ? protonPhase(w) : isFlex(w)
     ? { unknown: "待核对", prepared: "待提交", queued: "等待同步" }[ev(w, "dispatch").at(-1)?.state] ||
       (w.status === "searching" ? "待下一轮" : statuses[w.status])
     : ui.running === w.work_id && runnable(w)
@@ -210,7 +243,7 @@ const btn = (action, text, ic = "", cls = "") =>
   `<button class="${cls}" data-action="${action}">${ic ? icon(ic) : ""}${esc(text)}</button>`;
 const runnable = (w) =>
   ["contract_frozen", "baseline_ready", "searching", "verifying"].includes(w.status) &&
-  [CPU, SIM, FLEX, LLO, ADAPT].includes(w.contract?.execution_profile_id);
+  [LOCAL_RUN, CPU, SIM, FLEX, LLO, ADAPT].includes(w.contract?.execution_profile_id);
 const proposalReady = (w) =>
   w.status === "baseline_ready" || (w.status === "searching" && w.trials.length === w.candidates.length);
 
@@ -458,7 +491,7 @@ function shell() {
       : `工作台 ${icon("right")} <span>${titles[ui.view]}</span>`;
   $("#tools").innerHTML =
     ui.view === "detail" && !w.teamRecord
-      ? `${w.contract && [FLEX, LLO, ADAPT].includes(groupOf(w)) ? btn("result", "验收产物", "download", "plain") : ""}${btn("manifest", "导出运行记录", "json", "plain")}<span class="profile ${cpu(w) || isFlex(w) || isLlo(w) || isProton(w) ? "" : "sim"}">${profileIcon(groupOf(w))}${profile(w)}</span>`
+      ? `${w.contract && [LOCAL_RUN, FLEX, LLO, ADAPT].includes(groupOf(w)) ? btn("result", "验收产物", "download", "plain") : ""}${btn("manifest", "导出运行记录", "json", "plain")}<span class="profile ${isLocalRun(w) || cpu(w) || isFlex(w) || isLlo(w) || isProton(w) ? "" : "sim"}">${profileIcon(groupOf(w))}${profile(w)}</span>`
       : "";
   document
     .querySelectorAll(".sidebar [data-view]")
@@ -685,11 +718,13 @@ function render() {
           ? protonPanel(current())
           : current().draft
             ? draftView(current())
-            : isLlo(current())
-              ? regressionView(current())
-              : isFlex(current())
-                ? flexDetail(current())
-                : detail(current());
+            : isLocalRun(current())
+              ? localRunDetail(current())
+              : isLlo(current())
+                ? regressionView(current())
+                : isFlex(current())
+                  ? flexDetail(current())
+                  : detail(current());
   else if (ui.view === "settings") {
     content.innerHTML = modelView();
     const conn = content.querySelector(".connections .heading");
@@ -729,8 +764,231 @@ function render() {
   }
 }
 
+function blockedOf(w) {
+  if (!w) return null;
+  if (w.status === "blocked") {
+    const latest = ev(w, "blocked").at(-1);
+    return (
+      latest || {
+        code: "blocked_unknown",
+        phase: "preflight",
+        reason: "运行已阻塞，请检查日志详情。",
+        detail: "",
+        remediation: "排查仓库、分支或本机 Agent 后点击「恢复运行」。",
+      }
+    );
+  }
+  const interrupted = ev(w, "interrupted").at(-1);
+  if (interrupted && !["archived", "exported", "cancelled"].includes(w.status)) {
+    return {
+      code: "step_interrupted",
+      phase: w.status,
+      reason: interrupted.reason || "上一步执行中断",
+      detail: interrupted.version != null ? `version=${interrupted.version}` : "",
+      remediation: "可以从上一个检查点恢复运行，或取消该任务。",
+    };
+  }
+  return null;
+}
+
+function runMetaStrip(w) {
+  if (!w || w.teamRecord) return "";
+  const c = specOf(w) || {};
+  const wl = c.workload || {};
+  const ag = wl.agent || c.budget?.models?.initial || c.budget?.models?.defaultRoute || null;
+  const wf = wl.workflow || null;
+  const criteria = wl.acceptanceCriteria || c.invariants?.acceptanceCriteria || "";
+  const repoLabel = wl.repo ? `${wl.repoName || wl.repo}` : "";
+  const branchLabel = wl.branch
+    ? `${wl.branch}${c.base_revision ? " @ " + c.base_revision.slice(0, 8) : ""}`
+    : c.base_revision
+      ? c.base_revision.slice(0, 8)
+      : "";
+  const agentLabel = ag
+    ? `${ag.label || ag.id || "Agent"}${ag.model ? " · " + ag.model : "（未配置模型）"}${ag.effort ? " · " + ag.effort : ""}`
+    : "";
+  return `<dl class="run-meta-strip" data-run-meta="true" aria-label="运行元信息">
+    <div class="run-meta-item"><dt>Run ID</dt><dd><code data-run-id="${esc(w.work_id)}">${esc(w.work_id)}</code></dd></div>
+    <div class="run-meta-item"><dt>当前阶段</dt><dd data-run-phase="${esc(w.status)}">${esc(phase(w))}</dd></div>
+    <div class="run-meta-item"><dt>负责人 (Owner)</dt><dd data-run-owner="${esc(who(w))}">${esc(who(w))}</dd></div>
+    ${repoLabel ? `<div class="run-meta-item"><dt>本地仓库</dt><dd title="${esc(wl.repo)}">${esc(repoLabel)}</dd></div>` : ""}
+    ${branchLabel ? `<div class="run-meta-item"><dt>分支与提交</dt><dd><code>${esc(branchLabel)}</code></dd></div>` : ""}
+    ${agentLabel ? `<div class="run-meta-item"><dt>真实 Agent</dt><dd>${esc(agentLabel)}</dd></div>` : ""}
+    ${wf ? `<div class="run-meta-item"><dt>工作流</dt><dd>${esc(wf.name || wf.id)}</dd></div>` : ""}
+    ${criteria ? `<div class="run-meta-item run-meta-criteria"><dt>验收标准</dt><dd data-acceptance-criteria="true">${esc(criteria)}</dd></div>` : ""}
+  </dl>`;
+}
+
+function renderBlockedBanner(w) {
+  const blk = blockedOf(w);
+  if (!blk) return "";
+  const canResume = w.status === "blocked";
+  const canCancel = !["archived", "exported", "cancelled"].includes(w.status);
+  return `<section class="blocked-reason-banner" role="alert" data-blocked-reason="true" data-blocked-code="${esc(blk.code || "blocked")}">
+    <div class="blocked-reason-main">
+      ${icon("ban")}
+      <div class="blocked-reason-copy">
+        <div class="blocked-reason-head">
+          <strong>阻塞原因</strong>
+          <code class="meta-chip">${esc(blk.code || "blocked")}</code>
+          ${blk.phase ? `<span class="meta-chip">阶段：${esc(blk.phase)}</span>` : ""}
+        </div>
+        <p data-blocked-message="true">${esc(blk.reason || "运行已阻塞")}</p>
+        ${blk.detail ? `<div class="blocked-reason-detail">${esc(blk.detail)}</div>` : ""}
+        ${blk.remediation ? `<p class="blocked-reason-next">下一步建议：${esc(blk.remediation)}</p>` : ""}
+      </div>
+    </div>
+    <div class="actions">
+      ${canResume ? btn("resume", "恢复运行", "play", "primary") : ""}
+      ${canCancel ? btn("cancel-run", "取消运行", "ban") : ""}
+    </div>
+  </section>`;
+}
+
+function renderRunLogsPanel(w) {
+  if (!w || w.teamRecord) return "";
+  const live = ensureRunLiveState(w.work_id);
+  const fallbackLines = [
+    `[${w.created_at}] RUN ${w.work_id} · ${w.title} (${w.status})`,
+    `Owner: ${who(w)}`,
+    ...(w.evidence || []).map(
+      (e) =>
+        `[${e.created_at || ""}] ${String(e.kind || "").toUpperCase()} ${JSON.stringify(e.payload || {}).slice(0, 260)}`,
+    ),
+  ].join("\n");
+  const logContent = live.runLogText || fallbackLines;
+  return `<section class="run-logs-panel" id="run-logs-panel" aria-label="运行日志">
+    <div class="spread">
+      <div>
+        <h2>${icon("clock")} 运行日志 (Logs)</h2>
+        <small>来自本机 SQLite 不可变证据账本与 run.log 产物，不以 UI 状态伪造执行成功。</small>
+      </div>
+      <div class="actions">
+        <button type="button" class="plain" data-action="poll-events">${icon("refresh")}刷新日志</button>
+      </div>
+    </div>
+    <pre class="run-logs-pre" data-run-logs="true">${esc(logContent)}</pre>
+  </section>`;
+}
+
+function localRunControls(w) {
+  const terminal = ["archived", "exported", "cancelled"].includes(w.status);
+  const isRunning = ui.running === w.work_id && runnable(w);
+  const parts = [];
+  if (isRunning) {
+    parts.push(btn("pause", "暂停", "pause"));
+    parts.push(btn("cancel-run", "取消运行", "ban"));
+  } else if (w.status === "paused" || w.status === "blocked") {
+    parts.push(btn("resume", "恢复运行", "play", "primary"));
+    parts.push(btn("cancel-run", "取消运行", "ban"));
+  } else if (runnable(w)) {
+    if (ui.running) {
+      parts.push(link(ui.running, "查看运行中的任务"));
+    } else {
+      const startLabel = w.status === "contract_frozen" ? "开始运行" : "继续运行";
+      if (w.status !== "contract_frozen") parts.push(btn("pause", "暂停", "pause"));
+      parts.push(btn("step", "单步", "step"));
+      parts.push(btn("start", startLabel, "play", "primary"));
+    }
+    parts.push(btn("cancel-run", "取消运行", "ban"));
+  } else if (w.status === "waiting_approval") {
+    parts.push(btn("cancel-run", "取消运行", "ban"));
+    parts.push(btn("approve-local", "确认结果并归档", "check", "primary"));
+  } else if (terminal) {
+    parts.push(btn("new", "新建运行", "plus"));
+  }
+  return parts.join("");
+}
+
+function localRunResultSummary(w) {
+  const envEv = ev(w, "environment").at(-1);
+  const agentEv = ev(w, "agent_output").at(-1);
+  const verifyEv = ev(w, "verification").at(-1);
+  const cancelEv = ev(w, "cancelled").at(-1);
+  const pauseEv = ev(w, "paused").at(-1);
+  const approvalEv = ev(w, "approval").at(-1);
+  const statusBanner =
+    w.status === "cancelled"
+      ? `<p class="warning">${icon("ban")} 任务已取消：${esc(cancelEv?.reason || "用户手动取消")}。</p>`
+      : w.status === "paused"
+        ? `<p class="branchnote" role="status">${icon("pause")} 运行已暂停（断点：${esc(pauseEv?.resumeStatus || "已保存")}）。可点击「恢复运行」继续，或点击「取消运行」。</p>`
+        : w.status === "archived"
+          ? `<p class="branchnote" role="status">${icon("check")} 结果已由 ${esc(approvalEv?.actor || who(w))} 确认归档。</p>`
+          : "";
+  const checksHtml = verifyEv?.checks?.length
+    ? `<div class="local-checks-list">${verifyEv.checks
+        .map(
+          (chk) =>
+            `<div class="local-check-row"><span>${icon(chk.passed ? "check" : "error")} <b>${esc(chk.name)}</b></span><small>${esc(chk.detail || "")}</small></div>`,
+        )
+        .join("")}</div>`
+    : "";
+  const agentHtml = agentEv
+    ? `<div class="local-result-card" data-agent-result="true">
+        <div class="spread">
+          <h2>${icon("bot")} 真实 Agent 执行产出</h2>
+          <span class="meta-chip">${esc(agentEv.provider || "—")} · ${esc(agentEv.model || "—")} · ${duration(agentEv.elapsedMs)}</span>
+        </div>
+        ${checksHtml}
+        <pre class="run-logs-pre" style="margin-top:10px">${esc(agentEv.output || "")}</pre>
+      </div>`
+    : envEv
+      ? `<div class="local-result-card">
+          <h2>${icon("shield")} 仓库与环境预检已通过</h2>
+          <p class="sub">${esc(envEv.repo)} · 分支 <code>${esc(envEv.branch)}</code> @ <code>${esc((envEv.frozenRevision || "").slice(0, 8))}</code> · Agent：${esc(envEv.agent?.label || "")} (${esc(envEv.agent?.model || "")})</p>
+        </div>`
+      : w.status === "contract_frozen"
+        ? `<div class="local-result-card">
+            <h2>${icon("play")} 合同已确认冻结，等待启动</h2>
+            <p class="sub">点击右上角「开始运行」按工作流依次执行仓库与 Agent 预检、真实 Agent 执行、验收标准核对。</p>
+          </div>`
+        : "";
+  return statusBanner + agentHtml;
+}
+
+function localRunDetail(w) {
+  const tabs = [
+    ["trace", "运行结果与日志", "activity"],
+    ["artifacts", "产物与大圆桌", "artifact"],
+    ["contract", "任务合同", "contract"],
+    ["events", "执行记录", "clock"],
+  ];
+  const panels = {
+    trace: () =>
+      localRunResultSummary(w) +
+      graph(w) +
+      renderRunLogsPanel(w) +
+      renderArtifactsBrowser(w, true),
+    artifacts: () => renderRoundtablePanel(w) + renderArtifactsBrowser(w),
+    contract: () =>
+      `<section class="document"><div class="spread"><h2>${icon("contract")} 任务合同</h2><code>${esc(w.contract_digest)}</code></div><pre style="margin-top:12px">${json(w.contract)}</pre></section>`,
+    events: () => events(w, []),
+  };
+  return `<section class="page detail" data-local-run-detail="true">
+    <div class="heading">
+      <div>
+        <div class="title"><h1>${esc(w.title)}</h1>${label(w)}</div>
+        <p class="objective">${esc(w.objective)}</p>
+      </div>
+      <div class="actions">${localRunControls(w)}</div>
+    </div>
+    ${runMetaStrip(w)}
+    ${renderBlockedBanner(w)}
+    ${renderHumanGateBar(w)}
+    <nav class="tabs" role="tablist" aria-label="运行详情">${tabs
+      .map(
+        ([key, text, ic]) =>
+          `<button role="tab" id="tab-${key}" aria-selected="${ui.tab === key}" aria-controls="panel-${key}" tabindex="${ui.tab === key ? 0 : -1}" class="${ui.tab === key ? "active" : ""}" data-tab="${key}">${icon(ic)}${text}</button>`,
+      )
+      .join("")}</nav>
+    <div id="panel-${ui.tab}" role="tabpanel" aria-labelledby="tab-${ui.tab}">
+    ${(panels[ui.tab] || panels.trace)()}</div>
+  </section>`;
+}
+
 function controls(w) {
-  if (ui.running === w.work_id && runnable(w)) return btn("pause", "暂停", "pause");
+  if (ui.running === w.work_id && runnable(w))
+    return `${btn("pause", "暂停", "pause")}${btn("cancel-run", "取消运行", "ban")}`;
   if (runnable(w)) {
     if (ui.running) return link(ui.running, "查看运行中的任务");
     const start =
@@ -739,7 +997,7 @@ function controls(w) {
         : w.status === "baseline_ready"
           ? "开始搜索"
           : "继续运行";
-    return `${proposalReady(w) ? btn("propose", "模型提案", "bolt") : ""}${btn("step", "单步", "step")}${btn("start", start, "play", "primary")}`;
+    return `${proposalReady(w) ? btn("propose", "模型提案", "bolt") : ""}${btn("step", "单步", "step")}${btn("start", start, "play", "primary")}${btn("cancel-run", "取消运行", "ban")}`;
   }
   if (w.status === "waiting_approval")
     return w.approvals.length
@@ -863,10 +1121,11 @@ function detail(w) {
   };
   return `<section class="page detail">
     <div class="heading"><div><div class="title"><h1>${esc(w.title)}</h1>${label(w)}</div><p class="objective">${esc(w.objective)}</p></div><div class="actions">${controls(w)}</div></div>
+    ${runMetaStrip(w)}
+    ${renderBlockedBanner(w)}
     ${renderHumanGateBar(w)}
     ${renderRunContext(w)}
     ${stageSource ? `<div class="draft-strip">${icon("fork")}继承自 ${link(stageSource.workId, byId(stageSource.workId)?.title || "上阶段")} <code>${config(stageSource.config)}</code></div>` : ""}
-    ${last?.kind === "interrupted" ? `<p class="warning">${icon("warn")} 上一步中断：${esc(evidencePayload(last.payload).reason)}。可以从上一个检查点继续。</p>` : ""}
     ${activeModel ? `<p class="branchnote" role="status">${icon("bolt")}${esc(nextText(w, rows))}</p>` : ""}
     <nav class="tabs" role="tablist" aria-label="任务详情">${tabs
       .map(
@@ -1367,6 +1626,7 @@ async function handle(el) {
       return sync(true);
     case "new":
       ui.providers = (await api("/models")).providers;
+      ui.localRepos = await api("/local/repositories").catch(() => ui.localRepos);
       return navigate("new");
     case "cancel":
       return ui.parent ? navigate("detail", ui.parent) : navigate("home");
@@ -1381,6 +1641,7 @@ async function handle(el) {
         ui.providers = (await api("/models")).providers;
         ui.flex = await api("/flex");
         ui.templates = await api("/templates");
+        ui.localRepos = await api("/local/repositories").catch(() => ui.localRepos);
         ui.update = await api("/app/update").catch((e) => ({ available: false, error: e.message }));
         await Promise.all([
           loadBotsData().catch(() => {}),
@@ -1399,9 +1660,23 @@ async function handle(el) {
       return command("contract/freeze", { confirmed: true, digest: w.draft.digest, version: w.version });
     case "start":
     case "step":
+    case "resume":
       return command(name, { version: w.version });
     case "pause":
       return command(name);
+    case "cancel-run":
+      return modal(
+        "取消当前运行",
+        `<p>取消 <code>${esc(w.work_id)}</code> 后将停止执行并保留现有日志与产物，不能再恢复运行。</p><label>取消原因（可选）<input id="cancel-run-reason" maxlength="300" placeholder="例如：需要切换分支或调整验收标准"></label>`,
+        btn("close", "返回") + btn("confirm-cancel-run", "确认取消运行", "ban", "primary"),
+      );
+    case "confirm-cancel-run":
+      return command("cancel", {
+        version: w.version,
+        reason: $("#cancel-run-reason")?.value?.trim() || "用户手动取消",
+      });
+    case "approve-local":
+      return command("approve", { confirmed: true });
     case "contract":
       ui.tab = "contract";
       return render();
@@ -1515,13 +1790,14 @@ async function startWorkspace() {
       return;
     }
     document.body.classList.remove("sign-in");
-    const [health, models, flex, templatesData, overview, update] = await Promise.all([
+    const [health, models, flex, templatesData, overview, update, localRepos] = await Promise.all([
       api("/health"),
       api("/models"),
       api("/flex"),
       api("/templates"),
       api("/overview"),
       api("/app/update").catch((e) => ({ available: false, error: e.message })),
+      api("/local/repositories").catch(() => ({ repositories: [], workflows: [] })),
     ]);
     ui.model = health.model;
     ui.update = update;
@@ -1529,6 +1805,7 @@ async function startWorkspace() {
     ui.providers = models.providers;
     ui.flex = flex;
     ui.templates = templatesData;
+    ui.localRepos = localRepos;
     applyOverview(overview);
     if (ui.view === "projects" && typeof loadProjectsData === "function" && ui.team && !ui.devMode) {
       await loadProjectsData({ silentRender: true }).catch(() => {});

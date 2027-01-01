@@ -42,10 +42,15 @@ class LocalExecutor:
     def advance(self, runtime, wid, version, proposal=None):
         with self.store.read():
             work = self.store.get_work(wid)
-        if proposal is None and (
-            work["status"] == "baseline_ready"
-            or work["status"] == "searching"
-            and len(work["candidates"]) == len(work["trials"])
+        profile = (work.get("contract") or {}).get("execution_profile_id")
+        if (
+            proposal is None
+            and profile != "local-agent-run-v1"
+            and (
+                work["status"] == "baseline_ready"
+                or work["status"] == "searching"
+                and len(work["candidates"]) == len(work["trials"])
+            )
         ):
             proposal = self.providers.propose(self.store, work)
         start = monotonic()

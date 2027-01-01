@@ -79,6 +79,9 @@ const CTP_ICONS = {
 
 const STAGE_ICON_MAP = {
   contract: "contract",
+  preflight: "shield",
+  agent_exec: "bot",
+  result: "archive",
   initial: "sparkles",
   static: "layers",
   reference: "compass",
@@ -101,6 +104,7 @@ function stageIcon(stageId) {
 }
 
 function profileIcon(profileId) {
+  if (profileId === "local-agent-run-v1") return icon("git");
   if (profileId === "flex-packed16-v6e") return icon("cpu");
   if (profileId === "lloscope-offline-v1") return icon("shield");
   if (profileId === "jax-compat-v1") return icon("plug");

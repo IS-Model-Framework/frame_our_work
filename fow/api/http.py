@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .. import bots, proton, regression, search, templates, workflow
+from .. import bots, local_run, proton, regression, search, templates, workflow
 from ..adapters import cpu
 from ..client_config import DEFAULT_SERVER_URL
 from ..domain import ACCEPTANCE_MODES, canonical_json, digest_json, utc_now
@@ -83,6 +83,7 @@ class FowApi:
         self._hot_load = HotLoadRegistry(store, team_id=team_id, actor=actor)
         self._memory_refresh_runtime: LocalMemoryRefreshRuntime | None = memory_refresh_runtime
         self.executor = LocalExecutor(store)
+        self.local_run = local_run.LocalRunRuntime(store, lambda: self.executor.providers)
         self.regression = regression.Regression(store)
         self.flex = Flex(
             store,
@@ -306,7 +307,14 @@ class FowApi:
             reason = None
             action = "打开工作"
             severity = "info"
-            if work["status"] == "waiting_approval":
+            if work["status"] == "blocked":
+                blk = local_run.blocked_info(work) or {}
+                reason = blk.get("reason") or "运行已阻塞"
+                action = "查看阻塞原因并恢复或取消"
+                severity = "critical"
+            elif work["status"] == "paused":
+                reason, action, severity = "任务已暂停", "恢复或取消运行", "info"
+            elif work["status"] == "waiting_approval":
                 reason, action, severity = "等待人工确认", "查看复测证据", "warning"
             elif work["status"] == "no_winner" and proton.is_work(work):
                 reason, action, severity = "CPU 验证未通过", "查看逐例结果", "critical"
@@ -617,6 +625,9 @@ class FowApi:
                 if run["workId"] != route[1]:
                     return 404, {"error": "run not found"}
                 return self._route(method, ["runs", route[3]], data, query)
+        if route == ["local", "repositories"] and method == "GET":
+            raw_path = (query.get("path") or [None])[0]
+            return 200, local_run.discover_repositories(self.store, self.team_id, raw_path)
         if route == ["templates"]:
             if method == "POST":
                 if "bots" in data:
@@ -640,6 +651,7 @@ class FowApi:
                     "graphs": {
                         p: templates.template(p, hot_load=self.hot_load)
                         for p in [
+                            local_run.PROFILE,
                             PROFILE,
                             *regression.PROFILES,
                             cpu.PROFILE,
@@ -693,6 +705,7 @@ class FowApi:
                         "version": APP_VERSION,
                         "mode": "local",
                         "profiles": [
+                            local_run.PROFILE,
                             cpu.PROFILE,
                             self.runtime.harness.profile_id,
                             PROFILE,
@@ -741,6 +754,9 @@ class FowApi:
                 "baseBranch",
                 "repo",
                 "branch",
+                "workflow",
+                "acceptanceCriteria",
+                "agent",
                 "minRooflinePct",
                 "choices",
                 "stageVersions",
@@ -761,6 +777,8 @@ class FowApi:
             if data.get("profile") == proton.PROFILE:
                 if set(data) - {"profile", "title", "objective"}:
                     raise StoreError("CPU 验证不接受运行参数。")
+                data["maxTrials"] = 1
+            elif data.get("profile") == local_run.PROFILE:
                 data["maxTrials"] = 1
             elif (
                 data.get("profile") not in regression.PROFILES
@@ -917,6 +935,9 @@ class FowApi:
                         "baseBranch",
                         "repo",
                         "branch",
+                        "workflow",
+                        "acceptanceCriteria",
+                        "agent",
                         "minRooflinePct",
                         "choices",
                         "stageVersions",
@@ -956,8 +977,42 @@ class FowApi:
                 if contract.digest != draft["digest"]:
                     raise StoreError("模型、节点或源码已变更，请编辑草稿后重新确认。")
                 return 200, self.store.freeze_contract(wid, contract)
+        if action == "cancel":
+            if set(data) - {"reason", "version"}:
+                raise ValueError("此操作包含不支持的参数。")
+            if "version" in data and data["version"] != work["version"]:
+                raise StoreError("任务已推进，请刷新后继续。")
+            return 200, self.local_run.cancel(
+                wid, self.executor, self.actor, str(data.get("reason") or "")
+            )
         if not work["contract"]:
             raise StoreError("请先审阅并确认合同。")
+        if local_run.is_work(work):
+            if action == "start":
+                if set(data) - {"version"}:
+                    raise ValueError("此操作包含不支持的参数。")
+                return 202, self.executor.start(self.local_run, wid, data["version"], None)
+            if action == "step":
+                if set(data) - {"version"}:
+                    raise ValueError("此操作包含不支持的参数。")
+                return 200, self.executor.step(self.local_run, wid, data["version"], None)
+            if action == "pause":
+                if set(data) - {"reason"}:
+                    raise ValueError("此操作包含不支持的参数。")
+                return 200, self.local_run.pause(
+                    wid, self.executor, self.actor, str(data.get("reason") or "")
+                )
+            if action == "resume":
+                if set(data) - {"version"}:
+                    raise ValueError("此操作包含不支持的参数。")
+                return 202, self.local_run.resume(wid, self.executor, data["version"], self.actor)
+            if action in ("approve", "archive"):
+                if set(data) - {"comment", "confirmed"}:
+                    raise ValueError("此操作包含不支持的参数。")
+                return 200, self.local_run.approve(
+                    wid, self.actor, str(data.get("comment") or "")
+                )
+            return 404, {"error": "not found"}
         if action == "review":
             if data.get("version") != work["version"]:
                 raise StoreError("请刷新任务。")
@@ -967,6 +1022,7 @@ class FowApi:
         fields = {
             "step": {"version", "proposal"},
             "start": {"version", "proposal"},
+            "resume": {"version", "proposal"},
             "pause": set(),
             "simulate": {"proposal"},
             "approve": {"candidateId"},
@@ -1008,7 +1064,7 @@ class FowApi:
             return 200, self.executor.pause(wid)
         if action == "step":
             return 200, self.executor.step(runtime, wid, data["version"], data.get("proposal"))
-        if action == "start":
+        if action in ("start", "resume"):
             return 202, self.executor.start(runtime, wid, data["version"], data.get("proposal"))
         with self.store.read():
             if (
@@ -1173,6 +1229,8 @@ class FowApi:
         profile = data["profile"]
         if profile == proton.PROFILE:
             return proton.preview(self.store, work, data)
+        if profile == local_run.PROFILE:
+            return self.local_run.preview(work, data)
         selected = data.get("models")
         # Preserve inheritance in drafts, freeze only explicit effective routes.
         if isinstance(selected, dict) and "defaultRoute" in selected:
@@ -2971,6 +3029,46 @@ class FowApi:
                 bot_id = "archive"
                 exec_mode = "code_only"
                 st = "ok"
+            elif kind == "blocked":
+                ev_type = "run_blocked"
+                category = "gate"
+                title = f"运行已阻塞 · {p.get('code', 'blocked')}"
+                summary = str(p.get("reason") or "运行已阻塞")
+                bot_id = p.get("phase") or "preflight"
+                exec_mode = "code_only"
+                st = "error"
+            elif kind == "paused":
+                ev_type = "run_paused"
+                category = "lifecycle"
+                title = "运行已暂停"
+                summary = str(p.get("reason") or "用户手动暂停")
+                bot_id = "executor"
+                exec_mode = "code_only"
+                st = "warn"
+            elif kind == "resumed":
+                ev_type = "run_resumed"
+                category = "lifecycle"
+                title = "运行已恢复"
+                summary = f"从 {p.get('fromStatus', 'paused')} 恢复至 {p.get('resumeStatus', 'running')}"
+                bot_id = "executor"
+                exec_mode = "code_only"
+                st = "ok"
+            elif kind == "cancelled":
+                ev_type = "run_cancelled"
+                category = "lifecycle"
+                title = "运行已取消"
+                summary = str(p.get("reason") or "用户手动取消")
+                bot_id = "executor"
+                exec_mode = "code_only"
+                st = "warn"
+            elif kind == "agent_output":
+                ev_type = "agent_output"
+                category = "agent"
+                title = f"真实 Agent 输出 · {p.get('model', '模型')}"
+                summary = str(p.get("summary") or "已记录真实 Agent 输出")
+                bot_id = "agent_exec"
+                exec_mode = "agent"
+                st = "ok"
             elif kind in ("failure", "interrupted", "pool_unavailable"):
                 ev_type = "failure"
                 category = "code"
@@ -3203,7 +3301,9 @@ class FowApi:
 
         # 1. summary.json
         summary_obj = (
-            workflow.artifact(work)
+            local_run.summary_artifact(work, self.executor.active)
+            if local_run.is_work(work)
+            else workflow.artifact(work)
             if work.get("contract")
             else {"schema": "fow.draft.v1", "work": wid, "status": work["status"], "preview": spec}
         )
@@ -3248,9 +3348,25 @@ class FowApi:
 
         # 3. run.log
         log_lines = [
-            f"[{work['created_at']}] WORK {wid} · {work['title']} ({work['status']})",
+            f"[{work['created_at']}] RUN {wid} · {work['title']} ({work['status']})",
+            f"Owner: {work.get('created_by') or 'local-user'}",
             f"Objective: {work['objective']}",
         ]
+        if local_run.is_work(work):
+            wl = spec.get("workload") or {}
+            ag = wl.get("agent") or {}
+            log_lines.append(
+                f"Repository: {wl.get('repo', '—')} | Branch: {wl.get('branch', '—')} @ {(spec.get('base_revision') or '')[:12]}"
+            )
+            log_lines.append(
+                f"Workflow: {(wl.get('workflow') or {}).get('id', '—')} | Agent: {ag.get('label', ag.get('id', '—'))} ({ag.get('model') or 'unconfigured'})"
+            )
+            log_lines.append(f"Acceptance Criteria: {wl.get('acceptanceCriteria', '—')}")
+            blk = local_run.blocked_info(work)
+            if blk:
+                log_lines.append(
+                    f"[BLOCKED] code={blk.get('code')} phase={blk.get('phase')} reason={blk.get('reason')} detail={blk.get('detail')}"
+                )
         for ev_item in work.get("evidence") or []:
             log_lines.append(
                 f"[{ev_item.get('created_at', '')}] {ev_item['kind'].upper()} {json.dumps(ev_item.get('payload'), ensure_ascii=False)[:320]}"
@@ -3277,6 +3393,28 @@ class FowApi:
                 "text/plain",
             )
         )
+
+        # 3b. Local run real agent output artifact
+        if local_run.is_work(work):
+            agent_md = local_run.agent_output_text(work)
+            if agent_md:
+                items.append(
+                    (
+                        {
+                            "artifact_id": "agent-output-md",
+                            "name": "agent-output.md",
+                            "type": "report",
+                            "bot_id": "agent_exec",
+                            "bot_version": 1,
+                            "size_bytes": len(agent_md.encode("utf-8")),
+                            "created_at": work["updated_at"],
+                            "summary": "真实 Agent 执行输出与验收对照摘要",
+                            "previewable": True,
+                        },
+                        agent_md,
+                        "text/markdown",
+                    )
+                )
 
         # 4. Flex-specific YAML diff & XPlane roofline bundle
         if profile == PROFILE:
@@ -3416,6 +3554,11 @@ class FowApi:
 
             if profile == proton.PROFILE:
                 kernel, shape, dtype, hardware = "ProtonSamples", f"{wl['total']} 例", "N/A", "CPU"
+            elif profile == local_run.PROFILE:
+                kernel = f"本地仓库 · {wl.get('repoName') or 'Local Repo'}"
+                shape = str(wl.get("branch") or "—")
+                dtype = str((wl.get("workflow") or {}).get("name") or "本地工作流")
+                hardware = "本机"
             elif profile == PROFILE:
                 kernel = "Flex Attention (Packed16)"
                 shape = "B1 · H96 · S8192 · D128"
@@ -3453,7 +3596,20 @@ class FowApi:
             baseline_ratio: float | None = None
             opt_summary = ""
 
-            if profile == proton.PROFILE:
+            if profile == local_run.PROFILE:
+                blk = local_run.blocked_info(work)
+                agent_ev = next(
+                    (e["payload"] for e in reversed(work.get("evidence") or []) if e["kind"] == "agent_output"),
+                    None,
+                )
+                if agent_ev and isinstance(agent_ev.get("elapsedMs"), (int, float)):
+                    e2e_time_ms = float(agent_ev["elapsedMs"])
+                opt_summary = (
+                    f"已阻塞：{blk['reason']}"
+                    if blk and work["status"] == "blocked"
+                    else f"{local_run.phase_label(work, self.executor.active)} · {(agent_ev or {}).get('summary') or (wl.get('agent') or {}).get('label', '本机')}"
+                )
+            elif profile == proton.PROFILE:
                 result = proton.output(work)
                 opt_summary = "等待 CPU 验证"
                 if result:
@@ -3780,6 +3936,10 @@ def _attach_memory_refresh_lifecycle(
     server.server_close = _close_with_refresh  # type: ignore[method-assign]
 
 
+class _LocalHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 def serve(
     store: FowStore,
     host: str = "127.0.0.1",
@@ -3815,7 +3975,7 @@ def serve(
     else:
         api = FowApi(store, model=model)
     dev_api = FowApi(dev_store, model=model) if dev_store else None
-    server = ThreadingHTTPServer((host, port), make_handler(api, static_root, dev_api=dev_api))
+    server = _LocalHTTPServer((host, port), make_handler(api, static_root, dev_api=dev_api))
     server.dev_api = dev_api
     server.executor = api if client_config is not None or remote else api.executor
     server.api = api

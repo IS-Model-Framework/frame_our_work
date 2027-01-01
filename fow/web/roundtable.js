@@ -51,6 +51,7 @@ function defaultGatesForWork(w) {
 
 function renderHumanGateBar(w) {
   if (!w || w.teamRecord) return "";
+  if (["blocked", "cancelled"].includes(w.status)) return "";
   const live = ensureRunLiveState(w.work_id);
   const gates = live.gates || defaultGatesForWork(w);
   const activeGate =
@@ -148,6 +149,8 @@ async function submitGateDecision(w, gateId, attempt, actionType, comment = "") 
   if (actionType === "approve") {
     if (gateId === "contract" && w.draft) {
       await command("contract/freeze", { confirmed: true, digest: w.draft.digest, version: w.version });
+    } else if (typeof isLocalRun === "function" && isLocalRun(w) && w.status === "waiting_approval") {
+      await command("approve", { confirmed: true, comment });
     } else if (w.status === "waiting_approval" && w.verification && !isFlex(w) && !isLlo(w) && !w.approvals.length) {
       await command("approve", { candidateId: w.verification.candidateId });
     }
@@ -395,6 +398,14 @@ async function fetchRunArtifacts(workId, autoSelectFirst = true) {
       live.selectedArtifactId = targetId;
       live.artifactDetail = await api(`/runs/${workId}/artifacts/${encodeURIComponent(targetId)}`);
     }
+    if (live.artifacts.some((a) => a.artifact_id === "run-log")) {
+      if (targetId === "run-log" && live.artifactDetail) {
+        live.runLogText = live.artifactDetail.content || "";
+      } else {
+        const logRes = await api(`/runs/${workId}/artifacts/run-log`).catch(() => null);
+        if (logRes) live.runLogText = logRes.content || "";
+      }
+    }
   } finally {
     live.loadingArtifacts = false;
   }
@@ -410,8 +421,10 @@ function hydrateRunLivePanels(w) {
       if (gateEl) gateEl.outerHTML = renderHumanGateBar(w);
       const rtEl = $("#roundtable-panel");
       if (rtEl) rtEl.outerHTML = renderRoundtablePanel(w);
+      const logsEl = $("#run-logs-panel");
+      if (logsEl && typeof renderRunLogsPanel === "function") logsEl.outerHTML = renderRunLogsPanel(w);
       const artEl = $("#artifacts-browser");
-      if (artEl) artEl.outerHTML = renderArtifactsBrowser(w);
+      if (artEl) artEl.outerHTML = renderArtifactsBrowser(w, artEl.classList.contains("is-compact"));
     })
     .catch(() => {});
 }

@@ -1854,3 +1854,199 @@
     max-height: none;
   }
 }
+
+
+/* Local Reference Run (New Run -> Result) Strip, Blocked Reason & Logs */
+.run-meta-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 14px;
+  padding: 12px 16px;
+  margin: 12px 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.run-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.run-meta-item dt {
+  font-size: 11px;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.run-meta-item dd {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.run-meta-criteria {
+  grid-column: 1 / -1;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.run-meta-criteria dd {
+  font-weight: 400;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.blocked-reason-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--err-fg);
+}
+
+.blocked-reason-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.blocked-reason-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.blocked-reason-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.blocked-reason-detail {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--err-border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+
+.blocked-reason-next {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.run-logs-panel,
+.local-result-card {
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.run-logs-pre {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--terminal-bg);
+  border: 1px solid var(--terminal-border);
+  color: var(--terminal-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.local-checks-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.local-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  font-size: 12.5px;
+}
+
+.repo-inspect-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.repo-inspect-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.repo-inspect-status {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.repo-inspect-status.is-ok {
+  color: var(--ok-fg);
+}
+
+.repo-inspect-status.is-err {
+  color: var(--err-fg);
+}
+
+.status.paused {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-border);
+}
+
+.status.blocked {
+  background: var(--err-bg);
+  color: var(--err-fg);
+  border-color: var(--err-border);
+}
+
+.status.cancelled {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.dot.paused {
+  background: var(--ctp-yellow);
+}
+
+.dot.blocked {
+  background: var(--ctp-red);
+}
+
+.dot.cancelled {
+  background: var(--dim);
+}
