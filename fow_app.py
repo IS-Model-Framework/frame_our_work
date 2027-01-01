@@ -69,12 +69,13 @@ def set_windows_window_icon(window, icon_path: Path) -> None:
 
 class DesktopUpdateApi:
     def __init__(self):
-        self.window = None
+        # Keep the native Window private so pywebview does not recurse into its WinForms graph.
+        self._window = None
 
     def install_update(self, manifest):
         result = install_windows_update(manifest)
-        if self.window is not None:
-            threading.Timer(0.8, self.window.destroy).start()
+        if self._window is not None:
+            threading.Timer(0.8, self._window.destroy).start()
         return result
 
 
@@ -182,7 +183,7 @@ def main():
                 js_api=update_api,
             )
             window = webview.windows[0]
-            update_api.window = window
+            update_api._window = window
             window.events.shown += lambda: set_windows_window_icon(window, bundled_icon())
             webview.start(icon=str(bundled_icon()))
         else:

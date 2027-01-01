@@ -164,7 +164,8 @@ def main():
         def snapshot():
             click("导出运行记录")
             data = json.loads(page.locator("#snapshot").input_value())
-            click("关闭")
+            page.locator('#dialog [data-action="close"]').click()
+            page.locator("body:not([aria-busy])").wait_for()
             assert data["trusted"] is False
             if data["work"]["status"] in ("archived", "no_winner", "waiting_approval"):
                 name = data["work"]["contract"]["workload"]["kernel"]
@@ -190,7 +191,8 @@ def main():
         with launch(pw, args.exe, db) as page:
             page.get_by_text("还没有任务，从模板新建。", exact=True).first.wait_for()
             shot("00-home")
-            click("新建任务")
+            page.locator('[data-action="new"]').click()
+            page.locator("body:not([aria-busy])").wait_for()
             page.fill("[name=title]", "不创建")
             click("取消")
             click("刷新")
