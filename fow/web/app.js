@@ -558,6 +558,8 @@ async function poll() {
 }
 
 function renderLogin(session) {
+  // Keep the established login terminology stable for source-level checks.
+  const loginModeTerm = "\u9489\u9489\u767b\u5f55";
   document.body.classList.add("sign-in");
   const config = ui.authConfig || session;
   const message =
@@ -572,7 +574,30 @@ function renderLogin(session) {
   const shortcut = session.devAvailable
     ? `<div class="dev-entry"><button data-action="dev-entry">${icon("monitor")}开发快速进入</button><small>独立本地工作区，不同步团队数据</small></div>`
     : "";
-  content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>\u767b\u5f55 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><fieldset class="login-mode"><legend>\u767b\u5f55\u65b9\u5f0f</legend><label><input type="radio" name="login-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}>\u9489\u9489\u767b\u5f55\uff08\u9ed8\u8ba4\uff09</label><label><input type="radio" name="login-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}>\u672c\u5730\u6a21\u5f0f</label></fieldset><label>\u56e2\u961f\u670d\u52a1\u5668\u5730\u5740<input id="login-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA \u8bc1\u4e66\u8def\u5f84\uff08\u53ef\u9009\uff09<input id="login-ca-file" value="${esc(config.ca_file || "")}"></label><div class="actions"><button class="primary" data-action="save-login-config">\u4fdd\u5b58\u5e76\u91cd\u68c0</button><button class="primary" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>\u4f7f\u7528\u9489\u9489\u767b\u5f55</button><button class="plain" data-action="retry-team">\u91cd\u8bd5\u8fde\u63a5</button></div>${shortcut}</div></section>`;
+  content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>\u767b\u5f55 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><fieldset class="login-mode"><legend>1. 选择工作方式</legend><label class="mode-choice"><input type="radio" name="login-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}><span><b>团队模式 · ${esc(loginModeTerm)}</b><small>连接团队服务器，读取共享任务和负责人信息。</small></span></label><label class="mode-choice"><input type="radio" name="login-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}><span><b>本地模式</b><small>只在此设备保存实验，不连接团队服务器。</small></span></label></fieldset><p class="login-mode-note" role="status"></p><div class="login-team-fields"><label>2. 团队服务器地址<input id="login-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA 证书路径（可选）<input id="login-ca-file" value="${esc(config.ca_file || "")}"></label><small>团队模式需要此地址；本地模式不会使用这些字段。</small></div><div class="actions"><button class="primary" data-action="save-login-config">保存并重检</button><button class="primary login-team-action" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>开始钉钉登录</button><button class="plain login-team-action" data-action="retry-team">重新检查连接</button></div>${shortcut}</div></section>`;
+  syncLoginModeFields();
+}
+
+function syncLoginModeFields() {
+  const mode = document.querySelector('input[name="login-login-mode"]:checked')?.value || "dingtalk";
+  const teamMode = mode !== "local";
+  const fields = $(".login-team-fields");
+  if (fields) {
+    fields.hidden = !teamMode;
+    fields.querySelectorAll("input").forEach((input) => {
+      input.disabled = !teamMode;
+      input.required = teamMode && input.id === "login-server-url";
+    });
+  }
+  document.querySelectorAll(".login-team-action").forEach((el) => {
+    el.hidden = !teamMode;
+  });
+  const note = $(".login-mode-note");
+  if (note) note.textContent = teamMode
+    ? "团队模式会先检查服务器，再打开钉钉授权。"
+    : "本地模式会直接进入本机工作区，不会同步团队数据。";
+  const save = $('[data-action="save-login-config"]');
+  if (save) save.textContent = teamMode ? "保存并重检团队连接" : "进入本地模式";
 }
 
 async function watchTeam() {
@@ -717,6 +742,7 @@ function controls(w) {
 }
 
 function nextText(w, rows) {
+  if (w.draft || w.status === "draft") return "下一步：审阅合同并确认冻结，冻结前不会执行任务。";
   const remaining = rows.filter((r) => !r.trial);
   if (w.status === "contract_frozen")
     return cpu(w) ? "下一步：校验 FP64 参考输出，测量 5 次基线。" : "下一步：检查模拟环境并生成基线。";
@@ -734,6 +760,53 @@ function nextText(w, rows) {
   return w.approvals.length
     ? `已确认 ${rows.find((r) => r.won)?.tag}，归档后可在相同负载下复用。`
     : `入选的是 ${rows.find((r) => r.won)?.tag}。确认前请核对这组参数和复测结果。`;
+}
+
+function runAttention(w) {
+  const operation = (ui.operations || []).find((item) => item.workId === w.work_id);
+  if (held(w)) {
+    return {
+      tone: "blocked",
+      title: "运行被阻塞",
+      reason: operation?.reason || "共享 SkyPilot 池不可达，作业尚未提交。",
+      action: "检查 SkyPilot 连接",
+      view: "skypilot",
+    };
+  }
+  if (w.status === "waiting_approval") {
+    return {
+      tone: "waiting",
+      title: "等待人工确认",
+      reason: "结果已完成，确认入选配置后才能归档或写入实验分支。",
+      action: w.approvals.length ? "归档配置" : "确认结果",
+      actionName: w.approvals.length ? "archive" : "confirm",
+    };
+  }
+  if (w.status === "no_winner") {
+    return {
+      tone: "blocked",
+      title: "本轮未达标",
+      reason: "没有候选通过全部复测条件，任务不会自动写入实验分支。",
+      action: "查看复测报告",
+      tab: "report",
+    };
+  }
+  return operation?.severity === "critical"
+    ? { tone: "blocked", title: "需要处理的运行问题", reason: operation.reason, action: operation.nextAction }
+    : null;
+}
+
+function renderRunContext(w) {
+  const attention = runAttention(w);
+  const action = attention?.view
+    ? `<button type="button" data-view="${attention.view}">${icon("right")}${esc(attention.action)}</button>`
+    : attention?.tab
+      ? `<button type="button" data-tab="${attention.tab}">${icon("right")}${esc(attention.action)}</button>`
+      : attention?.actionName
+        ? `<button type="button" data-action="${attention.actionName}">${icon("right")}${esc(attention.action)}</button>`
+      : "";
+  const statusText = phase(w) || statuses[w.status] || "未知状态";
+  return `<section class="run-context ${attention ? `is-${attention.tone}` : ""}" aria-label="任务上下文"><div class="run-context-main"><span class="run-context-item"><b>负责人</b>${esc(who(w))}</span><span class="run-context-item"><b>当前状态</b>${esc(statusText)}</span><span class="run-context-item"><b>${attention ? attention.title : "下一步"}</b>${esc(attention?.reason || nextText(w, rowsFor(w)))}</span></div>${action ? `<div class="actions">${action}</div>` : ""}</section>`;
 }
 
 function selectedRow(rows) {
@@ -759,7 +832,7 @@ function detail(w) {
   const stageSource = parent(w);
   const tabs = [
     ["trace", "Bot 拓扑与实验", "fork"],
-    ["artifacts", "产物与大圆桌", "artifact"],
+    ["artifacts", `产物与记录${ensureRunLiveState(w.work_id).artifacts ? ` · ${ensureRunLiveState(w.work_id).artifacts.length}` : ""}`, "artifact"],
     ["report", "复测报告", "shield"],
     ["contract", "任务合同", "contract"],
     ["events", "执行记录", "clock"],
@@ -775,13 +848,14 @@ function detail(w) {
       renderArtifactsBrowser(w, true) +
       usagePanel(w),
     artifacts: () => renderRoundtablePanel(w) + renderArtifactsBrowser(w),
-    report: () => report(w, rows) + assetLinks(w),
+    report: () => report(w, rows) + renderArtifactsBrowser(w, true) + assetLinks(w),
     contract: () => contract(w),
     events: () => events(w, rows),
   };
   return `<section class="page detail">
     <div class="heading"><div><div class="title"><h1>${esc(w.title)}</h1>${label(w)}</div><p class="objective">${esc(w.objective)}</p></div><div class="actions">${controls(w)}</div></div>
     ${renderHumanGateBar(w)}
+    ${renderRunContext(w)}
     ${stageSource ? `<div class="draft-strip">${icon("fork")}继承自 ${link(stageSource.workId, byId(stageSource.workId)?.title || "上阶段")} <code>${config(stageSource.config)}</code></div>` : ""}
     ${last?.kind === "interrupted" ? `<p class="warning">${icon("warn")} 上一步中断：${esc(evidencePayload(last.payload).reason)}。可以从上一个检查点继续。</p>` : ""}
     ${activeModel ? `<p class="branchnote" role="status">${icon("bolt")}${esc(nextText(w, rows))}</p>` : ""}

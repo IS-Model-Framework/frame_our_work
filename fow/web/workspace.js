@@ -352,6 +352,7 @@ function createForm() {
     <div class="heading">
       <div><h1>${editing ? "编辑合同" : "新建任务"}</h1><p class="sub">先在合同草稿中冻结目标、工作负载与预算，确认后才进入执行。</p></div>
     </div>
+    <div class="create-flow" aria-label="新建任务流程"><span class="active">1 填写合同</span><span>2 审阅 Bot 拓扑</span><span>3 冻结后运行</span><small>保存草稿不会开始执行</small></div>
     <div class="form-layout">
       <form id="create">
         ${
@@ -368,7 +369,7 @@ function createForm() {
         <div id="repo-fields"></div>
         <label>任务目标<textarea name="objective" rows="2" maxlength="1500" required></textarea></label>
         <div id="params"></div>
-        <div class="actions"><button type="button" data-action="cancel">取消</button><button type="submit" disabled class="primary">${editing ? "保存并重新审阅" : "创建合同草稿"} ${icon("arrow")}</button></div>
+        <div class="actions"><button type="button" data-action="cancel">取消</button><span class="form-next">保存后进入合同审阅，不会自动运行。</span><button type="submit" disabled class="primary">${editing ? "保存并重新审阅" : "保存合同草稿并审阅"} ${icon("arrow")}</button></div>
       </form>
       <section id="plan">
         <div class="plan-flow-preview">
@@ -376,7 +377,7 @@ function createForm() {
           <div class="mini-stage-chain" id="plan-stages"></div>
         </div>
         <div class="plan-contract-box">
-          <div class="spread"><strong>${icon("json")} 合同预览</strong><small id="digest"></small></div>
+          <div class="spread"><strong>${icon("json")} 合同预览</strong><small id="preview-state" role="status">等待填写</small><small id="digest"></small></div>
           <pre id="preview" tabindex="0"></pre>
           <small>保存后先审阅 Bot 拓扑，在右侧为 Agent 驱动的 Bot 配置模型与技能。冻结前不执行。</small>
         </div>
@@ -479,7 +480,8 @@ function createForm() {
     clearTimeout(timeout);
     form.previewDigest = null;
     form.querySelector("[type=submit]").disabled = true;
-    $("#digest").textContent = "校验中…";
+    $("#preview-state").textContent = "正在生成合同预览…";
+    $("#digest").textContent = "";
     $("#preview").textContent = "";
     const run = async () => {
       try {
@@ -489,11 +491,13 @@ function createForm() {
         const result = await api("/preview", spec);
         if (id !== seq || !form.isConnected) return;
         $("#preview").textContent = JSON.stringify(contractOrder(result.preview), null, 2);
-        $("#digest").textContent = result.digest.slice(0, 12);
+        $("#preview-state").textContent = "合同已生成，可保存并审阅。";
+        $("#digest").textContent = `摘要 ${result.digest.slice(0, 12)}`;
         form.previewDigest = result.digest;
         form.querySelector("[type=submit]").disabled = false;
       } catch (e) {
         if (id === seq && form.isConnected) {
+          $("#preview-state").textContent = `无法生成合同预览：${e.message}`;
           $("#digest").textContent = "未通过";
           $("#preview").textContent = e.message;
         }
@@ -567,10 +571,11 @@ function draftView(w) {
       </div>
       <div class="actions">
         ${btn("edit-draft", needsUpdate ? "更新旧版草稿" : "编辑合同", "edit")}
-        ${needsUpdate ? "<small>请先核对新版验收门槛</small>" : btn("freeze", "确认并冻结合同", "check", "primary")}
+        ${needsUpdate ? "<small>请先核对新版验收门槛，门禁条提供冻结合同操作</small>" : btn("freeze", "确认并冻结合同", "check", "primary")}
       </div>
     </div>
     ${renderHumanGateBar(w)}
+    ${renderRunContext(w)}
     <div class="draft-strip">
       ${icon("git")}<code>${esc(c.workload.baseBranch || c.execution_profile_id)} @ ${esc(c.base_revision.slice(0, 8))}</code>
       <span>${isLlo(w) ? c.workload.tests.length + " 个模块 · 两次清单一致" : targetLine(c) + " · " + w.max_trials + " 次"}</span>
@@ -1880,7 +1885,8 @@ function regressionView(w) {
     go = actions[w.status];
   const tabs = [
     ["trace", "Bot 拓扑与回归", "fork"],
-    ["artifacts", "产物与大圆桌", "artifact"],
+    ["report", "复测报告", "shield"],
+    ["artifacts", `产物与记录${ensureRunLiveState(w.work_id).artifacts ? ` · ${ensureRunLiveState(w.work_id).artifacts.length}` : ""}`, "artifact"],
     ["spec", "任务合同", "json"],
     ["events", "原始记录", "clock"],
   ];
@@ -1893,6 +1899,7 @@ function regressionView(w) {
       <div class="actions">${go ? `<button class="primary" data-llo="${go[0]}">${icon(go[2])}${go[1]}</button>` : ""}</div>
     </div>
     ${renderHumanGateBar(w)}
+    ${renderRunContext(w)}
     <nav class="tabs" role="tablist" aria-label="回归任务视图">${tabs
       .map(
         ([k, t, ic]) =>
@@ -1906,6 +1913,8 @@ function regressionView(w) {
           ? renderRoundtablePanel(w) + renderArtifactsBrowser(w)
           : ui.tab === "spec"
             ? `<section class="document"><div class="spread"><h2>${icon("json")} 任务合同</h2><code>${esc(w.contract_digest)}</code></div><pre style="margin-top:12px">${json(w.contract)}</pre></section>`
+            : ui.tab === "report"
+              ? `<section class="document"><h2>${icon("shield")} 复测报告 · <code>${w.contract.base_revision.slice(0, 8)}</code></h2><p>${r ? `通过用例 ${r.success} / ${r.total}；${r.sameCases == null ? "首次回归" : r.sameCases ? "复跑清单一致" : "复跑清单有变"}。` : "尚未生成复测报告。"}</p>${r ? r.cases.map((c) => `<p class="${c.state === "pass" ? "" : "bad"}"><code>${esc(c.state)}　${esc(c.name)}</code> ${esc(c.reason)}</p>`).join("") : '<div class="await"><h2>等待执行离线回归</h2><p>执行回归后，报告会在这里显示每个用例的结果与阻塞原因。</p></div>'}</section>`
             : graph(w) +
               renderRoundtablePanel(w) +
               `<div class="table-title"><h2>${icon("shield")} 回归报告 · <code>${w.contract.base_revision.slice(0, 8)}</code></h2><small>${w.contract.workload.tests.length} 个测试模块</small></div>${
@@ -2546,6 +2555,10 @@ async function workspaceAction(el, w) {
 }
 
 document.addEventListener("change", (e) => {
+  if (e.target.name === "login-login-mode") {
+    syncLoginModeFields();
+    return;
+  }
   // Structured template builder editors
   const state = ui.structuredTpl;
   if (e.target.id === "struct-add-bot" && state) state.addIndex = e.target.selectedIndex;

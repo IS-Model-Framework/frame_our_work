@@ -60,6 +60,7 @@ function renderHumanGateBar(w) {
   if (!activeGate) return "";
 
   const isWaiting = ["waiting_before", "waiting_after", "waiting_approval"].includes(activeGate.status);
+  const isDraftContract = Boolean(w.draft && activeGate.gateId === "contract");
   const isRejected = activeGate.status === "rejected";
   const lastDecision = (activeGate.decisions || []).at(-1);
 
@@ -112,7 +113,9 @@ function renderHumanGateBar(w) {
     </div>
     <div class="actions">
       ${
-        isWaiting
+        isDraftContract
+          ? `<button type="button" class="primary" data-action="freeze">${icon("check")}确认并冻结合同</button>`
+          : isWaiting
           ? `<button type="button" data-gate-reject="${esc(activeGate.gateId)}" data-gate-attempt="${activeGate.attempt || 1}">${icon("ban")}驳回并重跑</button>
              <button type="button" class="primary" data-gate-approve="${esc(activeGate.gateId)}" data-gate-attempt="${activeGate.attempt || 1}">${icon("check")}通过并继续</button>`
           : isRejected
@@ -317,7 +320,7 @@ function renderArtifactsBrowser(w, compact = false) {
       !items
         ? `<div class="event-empty">${live.loadingArtifacts ? "正在索引本任务产物…" : "点击「刷新产物」加载本任务产物列表。"}</div>`
         : !items.length
-          ? '<div class="event-empty">当前任务尚未生成可预览产物。</div>'
+          ? '<div class="event-empty artifact-empty"><strong>尚未生成产物</strong><p>完成基线、候选测量或复测后，产物会自动出现在这里。</p><button type="button" class="plain" data-action="refresh-artifacts" data-work-id="' + esc(w.work_id) + '">' + icon("refresh") + '刷新产物索引</button></div>'
           : `<div class="artifacts-grid">
               <div class="artifacts-list" role="list">
                 ${items
