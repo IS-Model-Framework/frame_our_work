@@ -202,7 +202,7 @@ class FowApi:
         updated = self._save_execution_gate(gate, work["version"])
         return 200, {"work": updated, "gate": gate.state.to_dict()}
 
-    def dispatch(self, method, path, body):
+    def dispatch(self, method, path, body, *, token=None):
         parsed = urlparse(path)
         route = parsed.path.strip("/").split("/")
         query = parse_qs(parsed.query)
@@ -512,7 +512,11 @@ class FowApi:
         if method == "GET" and route == ["skypilot", "dashboard"]:
             # The deployment server is the source of truth. Local/offline mode
             # deliberately exposes no dashboard target and never proxies one.
-            return 200, {"configured": False, "reason": "server_only"}
+            return 200, {
+                "configured": False,
+                "reason": "server_only",
+                "blockedReason": "sky_pilot_unconfigured",
+            }
         if route == ["runs", "compare"] and method == "GET":
             ids = [item for raw in query.get("ids", []) for item in raw.split(",") if item]
             return 200, self.store.compare_runs(ids, self.team_id) if ids else self._compare_runs()
@@ -3592,10 +3596,15 @@ def make_handler(
             return data
 
         def _dispatch(self, method, body):
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:] if auth.startswith("Bearer ") else None
             if dev_api and self.path.startswith("/api/dev/"):
                 path = "/api/v2/" + self.path.removeprefix("/api/dev/")
-                return dev_api.dispatch(method, path, body)
-            status, payload = api.dispatch(method, self.path, body)
+                return dev_api.dispatch(method, path, body, token=token)
+            if hasattr(api, "dev_sessions"):
+                status, payload = api.dispatch(method, self.path, body, token=token)
+            else:
+                status, payload = api.dispatch(method, self.path, body)
             if dev_api and method == "GET" and self.path == "/api/v2/server/session":
                 payload = dict(payload, devAvailable=True)
             return status, payload
@@ -3783,6 +3792,7 @@ def serve(
     memory_refresh_runtime: LocalMemoryRefreshRuntime | None = None,
     client_config=None,
     config_path=None,
+    dev_sessions=None,
 ) -> ThreadingHTTPServer:
     if host != "127.0.0.1":
         raise ValueError("local experiments require 127.0.0.1")
@@ -3794,6 +3804,7 @@ def serve(
             client_config,
             lambda db, actor: FowApi(db, model=model, actor=actor),
             config_file=config_path,
+            dev_sessions=dev_sessions,
         )
     elif remote:
         from ..remote import DesktopTeam
