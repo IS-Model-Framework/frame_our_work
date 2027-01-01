@@ -1,4 +1,6 @@
-#define Version "0.13.4-local-20261230"
+#ifndef Version
+#error Version must be supplied by packaging/windows/build.py
+#endif
 [Setup]
 AppId=FrameOurWork.Workbench.Calico
 AppName=Frame-Our-Work

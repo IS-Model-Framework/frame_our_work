@@ -13,6 +13,7 @@ import pytest
 from fow import FowStore, update
 from fow.api.http import FowApi
 from fow.update import APP_VERSION, update_status
+from fow.version import APP_VERSION as CANONICAL_APP_VERSION
 
 
 def test_create_form_uses_one_local_repository_and_branch_source():
@@ -48,6 +49,21 @@ def test_update_status_reports_new_manifest(monkeypatch):
     assert result["currentVersion"] == APP_VERSION == "0.13.4"
     assert result["sizeBytes"] == 1234
     assert result["installerUrl"].endswith("Setup.exe")
+
+
+def test_packaging_uses_the_canonical_version_source():
+    build = runpy.run_path(str(Path(__file__).parents[1] / "packaging/windows/build.py"))
+    setup = (Path(__file__).parents[1] / "packaging/windows/setup.iss").read_text(encoding="utf-8")
+    template = (Path(__file__).parents[1] / "packaging/windows/version-info.txt").read_text(encoding="utf-8")
+
+    assert APP_VERSION == CANONICAL_APP_VERSION == "0.13.4"
+    assert build["VERSION"] == CANONICAL_APP_VERSION
+    assert '#define Version "' not in setup
+    rendered = build["render_version_info"](template)
+    assert "__VERSION__" not in rendered
+    assert "__VERSION_TUPLE__" not in rendered
+    assert f"StringStruct('FileVersion', '{CANONICAL_APP_VERSION}')" in rendered
+    assert f"StringStruct('ProductVersion', '{CANONICAL_APP_VERSION}')" in rendered
 
 
 def test_update_status_rejects_manifest_without_release_fields(monkeypatch):
@@ -118,7 +134,7 @@ def installer_server(tmp_path):
 
 @pytest.fixture
 def real_installer_server(tmp_path):
-    source = Path(__file__).parents[1] / "packaging/dist/windows/0.13.3/frame-our-work.exe"
+    source = Path(__file__).parents[1] / "packaging/dist/windows" / APP_VERSION / "frame-our-work.exe"
     if not source.exists():
         pytest.skip("local Windows EXE build is not available")
     target = tmp_path / source.name
@@ -195,7 +211,7 @@ def test_real_built_exe_round_trip(real_installer_server, monkeypatch):
 
     result = update.install_windows_update(
         {
-            "version": "0.13.3",
+            "version": APP_VERSION,
             "installerUrl": url,
             "assetName": source.name,
             "sha256": digest,
@@ -230,7 +246,7 @@ def test_setup_start_failure_is_reported(installer_server, monkeypatch):
 
 
 def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatch):
-    installer = tmp_path / "Frame-Our-Work-0.13.4-local-20261230-Setup.exe"
+    installer = tmp_path / f"Frame-Our-Work-{APP_VERSION}-Setup.exe"
     payload = b"real installer artifact"
     installer.write_bytes(payload)
     monkeypatch.setenv("FOW_UPDATE_INSTALLER_URL", "https://release.example.test/setup.exe")
@@ -238,7 +254,7 @@ def test_packaging_manifest_contains_real_artifact_metadata(tmp_path, monkeypatc
 
     manifest = build["build_manifest"](installer)
 
-    assert manifest["version"] == "0.13.4-local-20261230"
+    assert manifest["version"] == APP_VERSION
     assert manifest["installerUrl"] == "https://release.example.test/setup.exe"
     assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
     assert manifest["sizeBytes"] == len(payload)

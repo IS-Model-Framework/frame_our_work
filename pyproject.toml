@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "frame-our-work"
-version = "0.13.4"
+dynamic = ["version"]
 description = "Contract-driven kernel experiments and regression workflows"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -23,6 +23,9 @@ packaging = ["pyinstaller==6.22.3", "pywebview==6.2.1"]
 
 [tool.setuptools]
 py-modules = ["fow_app"]
+
+[tool.setuptools.dynamic]
+version = { attr = "fow.version.APP_VERSION" }
 
 [tool.setuptools.packages.find]
 include = ["fow*"]
