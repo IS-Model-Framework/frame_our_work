@@ -100,7 +100,7 @@ def main() -> int:
     if not iscc:
         raise RuntimeError("Inno Setup compiler not found; install Inno Setup or set FOW_ISCC")
     setup = Path(__file__).with_name("setup.iss")
-    subprocess.run([iscc, "/Q", f"/DVersion={VERSION}", str(setup)], cwd=setup.parent, check=True)
+    subprocess.run(iscc_command(iscc, setup), cwd=setup.parent, check=True)
     installer = DIST / INSTALLER_NAME
     if not installer.exists():
         raise FileNotFoundError(f"Inno Setup did not produce {installer}")
@@ -137,6 +137,10 @@ def render_version_info(template: str) -> str:
         raise ValueError(f"VERSION must be semantic major.minor.patch, got {VERSION!r}")
     tuple_value = ", ".join((*parts, "0"))
     return template.replace("__VERSION_TUPLE__", tuple_value).replace("__VERSION__", VERSION)
+
+
+def iscc_command(iscc: str, setup: Path) -> list[str]:
+    return [iscc, "/Q", f"/DVersion={VERSION}", str(setup)]
 
 
 if __name__ == "__main__":

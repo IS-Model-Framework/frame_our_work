@@ -56,14 +56,44 @@ def test_packaging_uses_the_canonical_version_source():
     setup = (Path(__file__).parents[1] / "packaging/windows/setup.iss").read_text(encoding="utf-8")
     template = (Path(__file__).parents[1] / "packaging/windows/version-info.txt").read_text(encoding="utf-8")
 
-    assert APP_VERSION == CANONICAL_APP_VERSION == "0.13.4"
+    assert APP_VERSION == CANONICAL_APP_VERSION
     assert build["VERSION"] == CANONICAL_APP_VERSION
     assert '#define Version "' not in setup
     rendered = build["render_version_info"](template)
     assert "__VERSION__" not in rendered
     assert "__VERSION_TUPLE__" not in rendered
+    parts = CANONICAL_APP_VERSION.split(".")
+    assert f"filevers=({', '.join((*parts, '0'))})" in rendered
+    assert f"prodvers=({', '.join((*parts, '0'))})" in rendered
     assert f"StringStruct('FileVersion', '{CANONICAL_APP_VERSION}')" in rendered
     assert f"StringStruct('ProductVersion', '{CANONICAL_APP_VERSION}')" in rendered
+    assert build["iscc_command"]("ISCC.exe", Path("setup.iss")) == [
+        "ISCC.exe",
+        "/Q",
+        f"/DVersion={CANONICAL_APP_VERSION}",
+        "setup.iss",
+    ]
+
+
+def test_wheel_metadata_uses_the_canonical_version_source(tmp_path):
+    import setuptools.build_meta
+
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    dist_info = setuptools.build_meta.prepare_metadata_for_build_wheel(str(metadata_dir))
+    metadata = (metadata_dir / dist_info / "METADATA").read_text(encoding="utf-8")
+
+    assert f"Version: {CANONICAL_APP_VERSION}" in metadata
+
+
+def test_runtime_surfaces_do_not_embed_a_stale_version_literal():
+    root = Path(__file__).parents[1]
+    app = (root / "fow/web/app.js").read_text(encoding="utf-8")
+    http = (root / "fow/api/http.py").read_text(encoding="utf-8")
+
+    assert 'appVersion: "0.13.4"' not in app
+    assert "ui.appVersion = health.version" in app
+    assert 'server_version = f"FOW/{APP_VERSION}"' in http
 
 
 def test_update_status_rejects_manifest_without_release_fields(monkeypatch):
