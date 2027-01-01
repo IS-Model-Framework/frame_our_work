@@ -627,6 +627,33 @@ class FowStore:
         ).fetchall()
         return [self.get_persistent_run(row["run_id"], team_id) for row in rows]
 
+    def transition_persistent_run(
+        self, run_id: str, action: str, team_id: str | None = None
+    ) -> dict[str, Any]:
+        transitions = {
+            "pause": ({"queued", "running"}, "paused"),
+            "resume": ({"paused"}, "running"),
+            "cancel": ({"queued", "running", "paused"}, "cancelled"),
+        }
+        try:
+            allowed, target = transitions[action]
+        except KeyError:
+            raise StoreError("unsupported persistent run action") from None
+        with self.write():
+            current = self.get_persistent_run(run_id, team_id)
+            if current["status"] not in allowed:
+                raise StoreError(f"cannot {action} persistent run from {current['status']}")
+            placeholders = ",".join("?" for _ in allowed)
+            updated = self._conn.execute(
+                f"UPDATE persistent_runs SET status=?,blocked_reason=NULL,version=version+1,updated_at=? "
+                f"WHERE run_id=? AND team_id=? AND status IN ({placeholders})",
+                (target, utc_now(), run_id, current["teamId"], *sorted(allowed)),
+            )
+            if updated.rowcount != 1:
+                current = self.get_persistent_run(run_id, team_id)
+                raise StoreError(f"cannot {action} persistent run from {current['status']}")
+        return self.get_persistent_run(run_id, team_id)
+
     def append_persistent_run_event(
         self,
         run_id: str,
@@ -808,14 +835,16 @@ class FowStore:
                 "SELECT status, blocked_reason FROM persistent_run_tasks WHERE run_id=? ORDER BY position", (run_id,)
             ).fetchall()
             statuses = [item["status"] for item in task_rows]
-            if not statuses:
+            if run["status"] in {"paused", "cancelled"}:
+                status = run["status"]
+            elif not statuses:
                 status = "queued"
             elif all(item == "succeeded" for item in statuses):
                 status = "completed"
             elif any(item == "failed" for item in statuses):
                 status = "failed"
             elif any(item in {"queued", "running"} for item in statuses):
-                status = "running" if changed or heartbeat_at else "queued"
+                status = "running" if changed or heartbeat_at or run["status"] == "running" else "queued"
             else:
                 status = "blocked"
                 blocked_reason = next((item["blocked_reason"] for item in task_rows if item["blocked_reason"]), None)

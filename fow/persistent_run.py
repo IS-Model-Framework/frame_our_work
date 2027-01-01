@@ -97,6 +97,15 @@ class PersistentRunController:
     def reconcile(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
         return self.store.reconcile_persistent_run(run_id, team_id)
 
+    def pause(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        return self.store.transition_persistent_run(run_id, "pause", team_id)
+
+    def resume(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        return self.store.transition_persistent_run(run_id, "resume", team_id)
+
+    def cancel(self, run_id: str, team_id: str | None = None) -> dict[str, Any]:
+        return self.store.transition_persistent_run(run_id, "cancel", team_id)
+
     def _gate(self, run_id: str, team_id: str | None = None) -> ExecutionGate:
         data = self.store.get_persistent_run(run_id, team_id).get("gate") or {}
         return ExecutionGate(run_id, state=GateState.from_dict(data)) if data else ExecutionGate(run_id)

@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from fow.api.http import FowApi
@@ -115,6 +117,110 @@ def test_heartbeat_and_worker_finished_api_are_observable(tmp_path):
     assert state["status"] == "completed"
     assert state["tasks"][0]["artifactRefs"] == ["artifact-1"]
     store.close()
+
+
+def test_persistent_run_pause_resume_cancel_routes_follow_run_alias_contract(tmp_path):
+    store = FowStore(tmp_path / "lifecycle.db")
+    api = FowApi(store, team_id="team-a")
+    status, run = api.dispatch(
+        "POST",
+        "/api/v2/persistent-runs",
+        {"title": "lifecycle", "tasks": [{"taskId": "task-1"}]},
+    )
+    assert status == 201
+    run_id = run["runId"]
+
+    status, paused = api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    assert status == 200 and paused["status"] == "paused"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "paused"
+    status, resumed = api.dispatch("POST", f"/api/v2/runs/{run_id}/resume", {})
+    assert status == 200 and resumed["status"] == "running"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "running"
+    status, cancelled = api.dispatch("POST", f"/api/v2/runs/{run_id}/cancel", {})
+    assert status == 200 and cancelled["status"] == "cancelled"
+    assert api.dispatch("POST", f"/api/v2/runs/{run_id}/reconcile", {})[1]["status"] == "cancelled"
+    store.close()
+
+
+def test_persistent_run_lifecycle_rejects_invalid_and_blocked_transitions(tmp_path):
+    store = FowStore(tmp_path / "lifecycle-invalid.db")
+    api = FowApi(store, team_id="team-a")
+    _, run = api.dispatch(
+        "POST",
+        "/api/v2/persistent-runs",
+        {"title": "lifecycle", "tasks": [{"taskId": "task-1"}]},
+    )
+    run_id = run["runId"]
+
+    status, body = api.dispatch("POST", f"/api/v2/runs/{run_id}/resume", {})
+    assert status == 409 and "cannot resume" in body["error"]
+    api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    api.dispatch("POST", f"/api/v2/runs/{run_id}/cancel", {})
+    status, body = api.dispatch("POST", f"/api/v2/runs/{run_id}/pause", {})
+    assert status == 409 and "cancelled" in body["error"]
+
+    blocked = api.runtime.persistent_runs.create(
+        team_id="team-a", title="blocked", tasks=[{"taskId": "blocked-task"}]
+    )
+    api.runtime.persistent_runs.worker_finished(
+        blocked["runId"], task_id="blocked-task", status="blocked", reason="needs input"
+    )
+    status, body = api.dispatch("POST", f"/api/v2/runs/{blocked['runId']}/resume", {})
+    assert status == 409 and "blocked" in body["error"]
+    store.close()
+
+
+def test_persistent_run_concurrent_resume_cancel_keeps_cancelled_terminal(tmp_path):
+    for round_no in range(5):
+        db = tmp_path / f"lifecycle-concurrent-{round_no}.db"
+        setup = FowStore(db)
+        controller = PersistentRunController(setup)
+        run = controller.create(
+            team_id="team-a", title="concurrent", tasks=[{"taskId": "task-1"}]
+        )
+        controller.pause(run["runId"], "team-a")
+        setup.close()
+
+        resume_store = FowStore(db)
+        cancel_store = FowStore(db)
+        resume_controller = PersistentRunController(resume_store)
+        cancel_controller = PersistentRunController(cancel_store)
+        snapshot_barrier = threading.Barrier(2)
+        submit_barrier = threading.Barrier(2)
+        results = {}
+
+        def transition(name, worker_controller, store):
+            snapshot = store.get_persistent_run(run["runId"], "team-a")
+            assert snapshot["status"] == "paused"
+            snapshot_barrier.wait(timeout=2)
+            submit_barrier.wait(timeout=2)
+            try:
+                results[name] = getattr(worker_controller, name)(run["runId"], "team-a")
+            except StoreError as exc:
+                results[name] = exc
+
+        resume = threading.Thread(
+            target=transition,
+            args=("resume", resume_controller, resume_store),
+            name=f"resume-{round_no}",
+            daemon=True,
+        )
+        cancel = threading.Thread(
+            target=transition,
+            args=("cancel", cancel_controller, cancel_store),
+            name=f"cancel-{round_no}",
+            daemon=True,
+        )
+        resume.start()
+        cancel.start()
+        resume.join(timeout=2)
+        cancel.join(timeout=2)
+
+        assert not resume.is_alive() and not cancel.is_alive()
+        assert results["cancel"]["status"] == "cancelled"
+        assert resume_store.get_persistent_run(run["runId"], "team-a")["status"] == "cancelled"
+        resume_store.close()
+        cancel_store.close()
 
 
 def test_execution_gate_transitions_are_persisted_at_run_boundary(tmp_path):
