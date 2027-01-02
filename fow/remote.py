@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import json
+import os
 import ssl
 import threading
 import time
@@ -124,6 +126,14 @@ class TeamSession:
             {"contentBase64": content_base64}, self.token,
         )
 
+    @staticmethod
+    def _artifact_max_bytes():
+        try:
+            value = int(os.environ.get("FOW_ARTIFACT_MAX_BYTES", "524288"))
+        except (TypeError, ValueError):
+            value = 524288
+        return max(1, min(value, 524288))
+
     def artifact_content(self, run_id, artifact_id):
         return self.client.request(
             f"/api/v2/runs/{run_id}/artifacts/{artifact_id}/content", None, self.token,
@@ -208,6 +218,9 @@ class TeamSession:
                     with self.lock:
                         for entry in result["records"]:
                             self.records[entry["id"]] = entry
+                            if entry.get("kind") == "run" and entry.get("trialId"):
+                                alias = dict(entry, id=f"run:{entry['trialId']}", runId=entry["trialId"])
+                                self.records[alias["id"]] = alias
                         self.cursor = result["cursor"]
                         self.errors[mode] = ""
                 else:
@@ -260,44 +273,59 @@ class TeamSession:
 
             run_events = []
             run_sync = []
-            for run_id, in db.execute(
-                "SELECT t.trial_id FROM trials t JOIN works w ON w.work_id=t.work_id WHERE w.team_id=?",
+            for trial_id, work_id in db.execute(
+                "SELECT t.trial_id,t.work_id FROM trials t JOIN works w ON w.work_id=t.work_id WHERE w.team_id=?",
                 ("default",),
             ):
-                trial = self.store.get_run(run_id, "default")
+                trial = self.store.get_run(trial_id, "default")
                 work = self.store.get_work(trial["workId"])
                 if work["created_by"] != self.me["member"]:
                     continue
+                # Each trial is an independent shared Run; Work ID remains metadata and lookup alias.
+                run_id = trial_id
+                shared_artifacts = []
+                for item in trial["artifacts"]:
+                    if not (item.get("shared") or item.get("scope") == "team"):
+                        continue
+                    projected = project_artifact(
+                        {
+                            key: value
+                            for key, value in item.items()
+                            if key not in ("content", "path", "localPath")
+                        },
+                        team_id=self.me["team"],
+                        run_id=run_id,
+                    )
+                    content = item.get("content")
+                    if isinstance(content, (str, bytes, bytearray)):
+                        raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+                        if 0 < len(raw) <= self._artifact_max_bytes():
+                            projected["_content"] = raw
+                            projected["availability"] = "available"
+                        else:
+                            projected["availability"] = "metadata_only"
+                    shared_artifacts.append(projected)
                 run_sync.append(
                     {
                         "runId": run_id,
+                        "trialId": trial_id,
                         "metadata": {
                             "workId": work["work_id"],
+                            "trialId": trial_id,
                             "workStatus": work["status"],
                             "workVersion": work["version"],
                             "candidateId": trial["candidate_id"],
                             "approvals": work["approvals"],
                         },
                         "metrics": trial["metrics"],
-                        "artifacts": [
-                            project_artifact(
-                                {
-                                    key: value
-                                    for key, value in item.items()
-                                    if key not in ("content", "path", "localPath")
-                                },
-                                team_id=self.me["team"],
-                                run_id=run_id,
-                            )
-                            for item in trial["artifacts"]
-                            if item.get("shared") or item.get("scope") == "team"
-                        ],
+                        "artifacts": shared_artifacts,
                     }
                 )
-                for row in db.execute("SELECT * FROM run_events WHERE trial_id=? ORDER BY seq", (run_id,)):
+                for row in db.execute("SELECT * FROM run_events WHERE trial_id=? ORDER BY seq", (trial_id,)):
                     data = redact(json.loads(row["data_json"] or "{}"))
                     run_events.append({
                         "runId": run_id,
+                        "trialId": trial_id,
                         "eventId": row["event_id"],
                         "eventType": row["event_type"],
                         "botId": row["bot_id"],
@@ -347,7 +375,7 @@ class TeamSession:
                     "artifacts": [
                         {
                             key: artifact.get(key)
-                            for key in ("artifactId", "sha256", "content")
+                            for key in ("artifactId", "sha256", "size", "availability")
                         }
                         for artifact in item["artifacts"]
                     ],
@@ -360,7 +388,13 @@ class TeamSession:
                 self.save_run_metadata(item["runId"], item["metadata"])
                 self.update_run_metrics(item["runId"], item["metrics"])
                 for artifact in item["artifacts"]:
+                    content = artifact.pop("_content", None)
                     self.put_artifact(item["runId"], artifact)
+                    if content is not None:
+                        self.put_artifact_content(
+                            item["runId"], artifact["artifactId"],
+                            base64.b64encode(content).decode("ascii"),
+                        )
                 self.sent[marker] = True
             except RemoteServerError as exc:
                 if exc.status not in (400, 403, 409):
@@ -540,6 +574,57 @@ class DesktopTeam:
         s.wake.set()
         return {"ok": True, "imported": counts}
 
+    def _local_bot_catalog(self):
+        api = getattr(self.session, "api", None)
+        if api is None:
+            return []
+        list_bots = getattr(api, "_list_bots", None)
+        if not callable(list_bots):
+            return []
+        return [bot for bot in list_bots() if bot.get("source") == "builtin"]
+
+    def _local_bot_activity(self):
+        api = getattr(self.session, "api", None)
+        activity = getattr(api, "_bots_activity", None) if api is not None else None
+        return activity() if callable(activity) else None
+
+    def _local_dispatch(self, method, path, body):
+        api = getattr(self.session, "api", None)
+        if api is None:
+            return 404, {"error": "local API unavailable"}
+        return api.dispatch(method, path, body)
+
+    def _team_bots(self):
+        s = self.session
+        remote = s.client.request("/api/v2/bots", None, s.token)
+        merged = {bot.get("bot_id"): bot for bot in remote.get("bots", []) if bot.get("bot_id")}
+        for bot in self._local_bot_catalog():
+            merged.setdefault(bot["bot_id"], bot)
+        return {"bots": sorted(merged.values(), key=lambda bot: bot.get("bot_id", ""))}
+
+    def _team_bot_activity(self):
+        s = self.session
+        remote = s.client.request("/api/v2/bots/activity", None, s.token)
+        local = self._local_bot_activity()
+        if local:
+            before = len(remote.get("bots", []))
+            for bot in local.get("bots", []):
+                if bot.get("source") == "builtin":
+                    if not any(item.get("bot_id") == bot.get("bot_id") for item in remote.get("bots", [])):
+                        remote.setdefault("bots", []).append(bot)
+            if len(remote.get("bots", [])) != before:
+                remote["bots"] = sorted(
+                    {bot.get("bot_id"): bot for bot in remote.get("bots", []) if bot.get("bot_id")}.values(),
+                    key=lambda bot: bot.get("bot_id", ""),
+                )
+                remote["summary"] = {
+                    "total": len(remote["bots"]),
+                    "busy": sum(bot.get("status") == "busy" for bot in remote["bots"]),
+                    "waiting_acceptance": sum(bot.get("status") == "waiting_acceptance" for bot in remote["bots"]),
+                    "idle": sum(bot.get("status", "idle") == "idle" for bot in remote["bots"]),
+                }
+        return remote
+
     def dispatch(self, method, path, body):
         raw_path = path
         path = urlsplit(path).path.rstrip("/")
@@ -634,6 +719,10 @@ class DesktopTeam:
                     or path.startswith("/api/v2/bots/")
                 ):
                     try:
+                        if path == "/api/v2/bots":
+                            return 200, self._team_bots()
+                        if path == "/api/v2/bots/activity":
+                            return 200, self._team_bot_activity()
                         return 200, s.client.request(raw_path, None, s.token)
                     except RemoteServerError as exc:
                         return exc.status, {"error": str(exc)}
@@ -677,11 +766,17 @@ class DesktopTeam:
                             raw_path, body or {}, s.token
                         )
                     except RemoteServerError as exc:
+                        if exc.status == 404 and method == "GET":
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
+                            if local_code != 404:
+                                return local_code, local_result
                         return exc.status, {
                             "error": str(exc),
                             "source": "hub",
                             "upstreamStatus": exc.status,
                         }
+                if method == "POST" and path in ("/api/v2/models/test", "/api/v2/providers"):
+                    return self._local_dispatch(method, raw_path, body)
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
                 if (
@@ -696,6 +791,10 @@ class DesktopTeam:
                             raw_path, None if method == "GET" else body or {}, s.token
                         )
                     except RemoteServerError as exc:
+                        if exc.status == 404 and method == "GET":
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
+                            if local_code != 404:
+                                return local_code, local_result
                         return exc.status, {
                             "error": str(exc),
                             "source": "hub",
@@ -715,12 +814,16 @@ class DesktopTeam:
                     try:
                         return 200, s.client.request(raw_path, None, s.token)
                     except RemoteServerError as exc:
+                        if exc.status == 404:
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
+                            if local_code != 404:
+                                return local_code, local_result
                         return exc.status, {
                             "error": str(exc),
                             "source": "hub",
                             "upstreamStatus": exc.status,
                         }
-                code, result = s.api.dispatch(method, path, body)
+                code, result = self._local_dispatch(method, path, body)
                 if method == "POST" and code < 300:
                     s.wake.set()
                 if path == "/api/v2/overview" and code == 200:

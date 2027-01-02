@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Mapping
 
@@ -197,13 +196,34 @@ def ensure_team_data_schema(conn) -> None:
         CREATE TABLE IF NOT EXISTS fow_artifact_content(
             corp TEXT NOT NULL, team TEXT NOT NULL, artifact_id TEXT NOT NULL,
             run_id TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
-            PRIMARY KEY(corp, team, artifact_id),
+            PRIMARY KEY(corp, team, run_id, artifact_id),
             FOREIGN KEY(corp, team, sha256) REFERENCES fow_artifact_blobs(corp, team, sha256)
         );
         CREATE INDEX IF NOT EXISTS fow_artifact_content_team_time
             ON fow_artifact_content(corp, team, created_at);
         """
     )
+    artifact_content_pk = {
+        row[1]: row[5]
+        for row in conn.execute("PRAGMA table_info(fow_artifact_content)")
+    }
+    if artifact_content_pk and artifact_content_pk.get("artifact_id") != 4:
+        conn.executescript(
+            """
+            ALTER TABLE fow_artifact_content RENAME TO fow_artifact_content_legacy;
+            CREATE TABLE fow_artifact_content(
+                corp TEXT NOT NULL, team TEXT NOT NULL, artifact_id TEXT NOT NULL,
+                run_id TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY(corp, team, run_id, artifact_id),
+                FOREIGN KEY(corp, team, sha256) REFERENCES fow_artifact_blobs(corp, team, sha256)
+            );
+            INSERT INTO fow_artifact_content(corp,team,artifact_id,run_id,sha256,created_at)
+                SELECT corp,team,artifact_id,run_id,sha256,created_at FROM fow_artifact_content_legacy;
+            DROP TABLE fow_artifact_content_legacy;
+            CREATE INDEX IF NOT EXISTS fow_artifact_content_team_time
+                ON fow_artifact_content(corp, team, created_at);
+            """
+        )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(fow_cognitive_snapshots)")}
     if "bot_id" not in columns:
         conn.execute("ALTER TABLE fow_cognitive_snapshots ADD COLUMN bot_id TEXT")

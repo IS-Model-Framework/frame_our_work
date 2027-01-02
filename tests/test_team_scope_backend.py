@@ -1,19 +1,18 @@
-import json
 import base64
 import hashlib
+import json
 import secrets
 import threading
 import time
-from types import SimpleNamespace
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.request import Request, urlopen
 
 import pytest
 
 from fow.remote import DesktopTeam, RemoteServerError
 from fow.store import FowStore, StoreError
-from server.fow_server import Hub, Problem, key
-from server.fow_server import make_handler
+from server.fow_server import Hub, Problem, key, make_handler
 
 
 def make_hub(tmp_path):
@@ -160,7 +159,7 @@ def test_artifact_content_is_authenticated_deduplicated_and_preview_only(tmp_pat
     hub.cfg.update({"FOW_ARTIFACT_QUOTA_BYTES": "5", "FOW_ARTIFACT_RETENTION_SECONDS": "60"})
     try:
         hub.save_run_metadata(tokens["a"], "run-1", {"taskId": "task-1"})
-        first = hub.put_artifact(tokens["a"], "run-1", {"artifactId": "shared-1", "name": "a", "shared": True})
+        hub.put_artifact(tokens["a"], "run-1", {"artifactId": "shared-1", "name": "a", "shared": True})
         content = b"hello"
         uploaded = hub.put_artifact_content(tokens["a"], "run-1", "shared-1", {"contentBase64": base64.b64encode(content).decode()})
         assert uploaded["artifact"]["sha256"] == hashlib.sha256(content).hexdigest()
@@ -185,6 +184,26 @@ def test_artifact_content_is_authenticated_deduplicated_and_preview_only(tmp_pat
         with pytest.raises(Problem) as quota:
             hub.put_artifact_content(tokens["a"], "run-1", "other", {"contentBase64": base64.b64encode(b"!").decode()})
         assert quota.value.status == 413
+    finally:
+        hub.db.close()
+
+
+def test_artifact_content_same_id_is_scoped_to_trial(tmp_path):
+    hub, tokens = make_hub(tmp_path)
+    try:
+        hub.save_run_metadata(tokens["a"], "trial-1", {"workId": "work-1", "trialId": "trial-1"})
+        hub.save_run_metadata(tokens["a"], "trial-2", {"workId": "work-1", "trialId": "trial-2"})
+        for trial in ("trial-1", "trial-2"):
+            hub.put_artifact(tokens["a"], trial, {"artifactId": "same-id", "name": trial, "shared": True})
+        first = base64.b64encode(b"first trial").decode()
+        second = base64.b64encode(b"second trial").decode()
+        hub.put_artifact_content(tokens["a"], "trial-1", "same-id", {"contentBase64": first})
+        hub.put_artifact_content(tokens["a"], "trial-2", "same-id", {"contentBase64": second})
+        assert hub.get_artifact_content(tokens["b"], "trial-1", "same-id")["contentBase64"] == first
+        assert hub.get_artifact_content(tokens["b"], "trial-2", "same-id")["contentBase64"] == second
+        assert hub.db.execute(
+            "SELECT COUNT(*) FROM fow_artifact_content WHERE corp='corp' AND team='alpha' AND artifact_id='same-id'"
+        ).fetchone()[0] == 2
     finally:
         hub.db.close()
 
