@@ -9,6 +9,18 @@ from urllib.parse import urlsplit
 
 DEFAULT_LOGIN_MODE = "dingtalk"
 DEFAULT_SERVER_URL = "https://fow.frame.infiscale.cn"
+UPDATE_MANIFEST_URL_ENV = "FOW_UPDATE_MANIFEST_URL"
+UPDATE_MANIFEST_URLS_ENV = "FOW_UPDATE_MANIFEST_URLS"
+
+
+def configured_update_manifest_urls() -> list[str]:
+    """Return administrator-provided update mirrors in priority order."""
+    values = os.environ.get(UPDATE_MANIFEST_URLS_ENV, "")
+    urls = [item.strip() for item in values.replace("\r", "\n").split("\n") for item in item.split(",") if item.strip()]
+    explicit = os.environ.get(UPDATE_MANIFEST_URL_ENV)
+    if explicit and explicit.strip():
+        urls.insert(0, explicit.strip())
+    return list(dict.fromkeys(urls))
 
 
 def config_path() -> Path:

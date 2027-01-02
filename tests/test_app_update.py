@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import runpy
 import shutil
 import threading
@@ -125,6 +126,8 @@ def test_packaging_uses_the_canonical_version_source():
         "setup.iss",
     ]
     assert "skipifsilent" not in setup
+    assert "CloseApplications=force" in setup
+    assert "CloseApplicationsFilter=frame-our-work.exe" in setup
     assert "ParamCount" in setup
     assert "ParamStr(I)" in setup
     assert "CmdLineParamExists" not in setup
@@ -183,6 +186,75 @@ def test_update_status_reports_invalid_manifest_without_raising(monkeypatch):
     assert "更新信息无效" in result["error"]
 
 
+def test_manifest_rejects_non_https_installer_unless_local_override(monkeypatch):
+    manifest = {
+        "version": "0.13.9",
+        "installerUrl": "http://downloads.example.test/app.exe",
+        "sha256": "a" * 64,
+        "sizeBytes": 10,
+    }
+
+    with pytest.raises(ValueError, match="https"):
+        update._validated_manifest(manifest)
+
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    with pytest.raises(ValueError, match="https"):
+        update._validated_manifest(manifest)
+    checked = update._validated_manifest({**manifest, "installerUrl": "http://localhost:4174/app.exe"})
+    assert checked["installerUrl"].startswith("http://localhost")
+
+
+def test_manifest_urls_try_team_mirror_before_official_fallback(monkeypatch):
+    seen = []
+    manifest = {
+        "version": APP_VERSION,
+        "installerUrl": "https://downloads.example.test/app.exe",
+        "sha256": "a" * 64,
+        "sizeBytes": 10,
+    }
+
+    def fake_urlopen(request, timeout):
+        seen.append(request.full_url)
+        if "team.example.test" in request.full_url:
+            raise update.URLError("offline")
+        return io.BytesIO(json.dumps(manifest).encode("utf-8"))
+
+    monkeypatch.setattr(update, "urlopen", fake_urlopen)
+    result = update._manifest_from_url("https://team.example.test")
+
+    assert result == manifest
+    assert seen[:2] == [
+        "https://team.example.test/app-update.json",
+        "https://team.example.test/downloads/app-update.json",
+    ]
+
+
+def test_setup_environment_removes_pyinstaller_state_and_mei_path(monkeypatch):
+    monkeypatch.setenv("_MEIPASS2", "C:\\Temp\\_MEI123")
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "C:\\Temp\\_MEI456")
+    monkeypatch.setenv("FOW_TEST_PATH", "C:\\Temp\\_MEI789")
+    monkeypatch.setenv("PATH", os.pathsep.join(["C:\\Temp\\_MEI000", "C:\\Windows"]))
+
+    environment = update._setup_environment()
+
+    assert "_MEIPASS2" not in environment
+    assert "_PYI_APPLICATION_HOME_DIR" not in environment
+    assert "FOW_TEST_PATH" not in environment
+    assert "_MEI" not in environment["PATH"]
+    assert "C:\\Windows" in environment["PATH"]
+
+
+def test_startup_cleans_old_update_directories(tmp_path, monkeypatch):
+    stale = tmp_path / "fow-update-old"
+    stale.mkdir()
+    (stale / "payload.exe").write_bytes(b"stale")
+    monkeypatch.setattr(update.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    update._clean_stale_downloads()
+
+    assert not stale.exists()
+
+
 def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "FOW_UPDATE_MANIFEST",
@@ -209,7 +281,8 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def installer_server(tmp_path):
+def installer_server(tmp_path, monkeypatch):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
     payload = b"real local Windows Setup payload\x00"
     (tmp_path / "Frame-Our-Work-0.13.4-Setup.exe").write_bytes(payload)
     def handler(*args, **kwargs):
@@ -229,7 +302,8 @@ def installer_server(tmp_path):
 
 
 @pytest.fixture
-def real_installer_server(tmp_path):
+def real_installer_server(tmp_path, monkeypatch):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
     source = Path(__file__).parents[1] / "packaging/dist/windows" / APP_VERSION / "frame-our-work.exe"
     if not source.exists():
         pytest.skip("local Windows EXE build is not available")

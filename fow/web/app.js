@@ -78,6 +78,7 @@ const ui = {
   attentionOnly: false,
   model: null,
   update: null,
+  updateDismissedVersion: localStorage.getItem("fow.updateDismissedVersion"),
   appVersion: null,
   parent: null,
   serverSession: null,
@@ -1396,6 +1397,15 @@ async function handle(el) {
       if (!window.pywebview?.api?.install_update) throw new Error("应用内更新仅支持 Windows Desktop");
       await window.pywebview.api.install_update(update);
       window.fowFeedback?.toast({ variant: "ok", message: "更新已校验并开始安装，应用即将重启。" });
+      return;
+    }
+    case "dismiss-update": {
+      const version = ui.update?.version;
+      if (version) {
+        ui.updateDismissedVersion = version;
+        localStorage.setItem("fow.updateDismissedVersion", version);
+      }
+      render();
       return;
     }
     case "set-theme": {

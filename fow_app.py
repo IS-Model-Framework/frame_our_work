@@ -75,7 +75,7 @@ class DesktopUpdateApi:
     def install_update(self, manifest):
         result = install_windows_update(manifest)
         if self._window is not None:
-            threading.Timer(0.8, self._window.destroy).start()
+            threading.Thread(target=self._window.destroy, daemon=True).start()
         return result
 
 
