@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -601,6 +602,24 @@ class FowApi:
                     return 200, {"runId": run_id, "artifacts": self.store.get_run_artifacts(run_id, self.team_id)}
                 if method == "POST":
                     return 201, self.store.register_run_artifact(run_id, data, self.team_id)
+            if len(route) == 5 and route[2] == "artifacts" and route[4] == "content" and method == "GET":
+                result = self._run_artifact_detail(run_id, route[3])
+                if result[0] != 200:
+                    return result
+                artifact = result[1]["artifact"]
+                if not artifact.get("downloadable"):
+                    return 403, {"error": "artifact is local-only"}
+                content = result[1].get("content")
+                if content is None:
+                    return 404, {"error": "artifact content not found"}
+                raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+                return 200, {
+                    "artifactId": artifact["artifact_id"],
+                    "runId": run_id,
+                    "size": len(raw),
+                    "contentType": result[1].get("contentType", "application/octet-stream"),
+                    "contentBase64": base64.b64encode(raw).decode("ascii"),
+                }
             if len(route) == 4 and route[2] == "artifacts" and method == "GET":
                 artifact = self.store.get_run_artifact(run_id, route[3], self.team_id)
                 if not artifact["downloadable"]:

@@ -22,6 +22,21 @@ function ensureRunLiveState(workId) {
   return ui.runLive[workId];
 }
 
+function teamRunId(work) {
+  return work?.teamRecord?.runId || work?.runId || work?.work_id || work;
+}
+
+async function fetchArtifactDetail(workId, artifactId) {
+  const detail = await api(`/runs/${workId}/artifacts/${encodeURIComponent(artifactId)}`);
+  const content = await api(`/runs/${workId}/artifacts/${encodeURIComponent(artifactId)}/content`).catch(() => null);
+  if (content?.contentBase64) {
+    const bytes = Uint8Array.from(atob(content.contentBase64), (char) => char.charCodeAt(0));
+    detail.content = new TextDecoder().decode(bytes);
+    detail.contentType = content.contentType || detail.contentType;
+  }
+  return detail;
+}
+
 function defaultGatesForWork(w) {
   return [
     {
@@ -295,6 +310,7 @@ function openTaskRoundtable(workId) {
 }
 
 async function submitInviteRoundtable(workId, botId, reason) {
+  workId = teamRunId(byId(workId) || workId);
   const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const receipt = await api(`/runs/${workId}/roundtable/invite`, { botId, reason, requestId });
   if (dialog.open) dialog.close();
@@ -363,6 +379,7 @@ function renderArtifactsBrowser(w, compact = false) {
 }
 
 async function fetchRunEvents(workId, reset = false) {
+  workId = teamRunId(byId(workId) || workId);
   const live = ensureRunLiveState(workId);
   if (live.loadingEvents) return;
   live.loadingEvents = true;
@@ -387,6 +404,7 @@ async function fetchRunEvents(workId, reset = false) {
 }
 
 async function fetchRunArtifacts(workId, autoSelectFirst = true) {
+  workId = teamRunId(byId(workId) || workId);
   const live = ensureRunLiveState(workId);
   if (live.loadingArtifacts) return;
   live.loadingArtifacts = true;
@@ -396,13 +414,13 @@ async function fetchRunArtifacts(workId, autoSelectFirst = true) {
     const targetId = live.selectedArtifactId || (autoSelectFirst ? live.artifacts[0]?.artifact_id : null);
     if (targetId && live.artifacts.some((a) => a.artifact_id === targetId)) {
       live.selectedArtifactId = targetId;
-      live.artifactDetail = await api(`/runs/${workId}/artifacts/${encodeURIComponent(targetId)}`);
+      live.artifactDetail = await fetchArtifactDetail(workId, targetId);
     }
     if (live.artifacts.some((a) => a.artifact_id === "run-log")) {
       if (targetId === "run-log" && live.artifactDetail) {
         live.runLogText = live.artifactDetail.content || "";
       } else {
-        const logRes = await api(`/runs/${workId}/artifacts/run-log`).catch(() => null);
+        const logRes = await fetchArtifactDetail(workId, "run-log").catch(() => null);
         if (logRes) live.runLogText = logRes.content || "";
       }
     }
