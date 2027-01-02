@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import http.server
+import io
 import json
 import runpy
 import shutil
 import threading
+from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,55 @@ def test_update_status_reports_new_manifest(monkeypatch):
     assert result["installerUrl"].endswith("Setup.exe")
 
 
+def test_update_status_uses_official_manifest_by_default(monkeypatch):
+    manifest = {
+        "version": APP_VERSION,
+        "installerUrl": "https://downloads.example.test/app.exe",
+        "sha256": "a" * 64,
+        "sizeBytes": 12,
+    }
+    monkeypatch.delenv("FOW_UPDATE_MANIFEST", raising=False)
+    monkeypatch.delenv("FOW_UPDATE_MANIFEST_URL", raising=False)
+
+    def fake_urlopen(request, timeout):
+        assert request.full_url == update.DEFAULT_UPDATE_MANIFEST_URL
+        assert timeout == 8
+        return io.BytesIO(json.dumps(manifest).encode("utf-8"))
+
+    monkeypatch.setattr(update, "urlopen", fake_urlopen)
+
+    result = update_status()
+
+    assert result["available"] is False
+    assert result["currentVersion"] == APP_VERSION
+    assert result["installerUrl"] == manifest["installerUrl"]
+
+
+def test_update_status_allows_explicit_manifest_disable(monkeypatch):
+    monkeypatch.delenv("FOW_UPDATE_MANIFEST", raising=False)
+    monkeypatch.setenv("FOW_UPDATE_MANIFEST_URL", "")
+
+    result = update_status()
+
+    assert result == {"available": False, "currentVersion": APP_VERSION, "configured": False}
+
+
+def test_update_status_handles_incomplete_manifest_response(monkeypatch):
+    monkeypatch.delenv("FOW_UPDATE_MANIFEST", raising=False)
+    monkeypatch.setenv("FOW_UPDATE_MANIFEST_URL", "https://updates.example.test/app-update.json")
+
+    def fail_urlopen(request, timeout):
+        raise IncompleteRead(b'{"version":', 32)
+
+    monkeypatch.setattr(update, "urlopen", fail_urlopen)
+
+    result = update_status()
+
+    assert result["available"] is False
+    assert result["currentVersion"] == APP_VERSION
+    assert "IncompleteRead" in result["error"]
+
+
 def test_packaging_uses_the_canonical_version_source():
     build = runpy.run_path(str(Path(__file__).parents[1] / "packaging/windows/build.py"))
     setup = (Path(__file__).parents[1] / "packaging/windows/setup.iss").read_text(encoding="utf-8")
@@ -73,6 +124,21 @@ def test_packaging_uses_the_canonical_version_source():
         f"/DVersion={CANONICAL_APP_VERSION}",
         "setup.iss",
     ]
+    assert "skipifsilent" not in setup
+    assert "ParamCount" in setup
+    assert "ParamStr(I)" in setup
+    assert "CmdLineParamExists" not in setup
+
+
+def test_home_has_a_direct_update_entry_and_settings_link():
+    root = Path(__file__).parents[1]
+    workspace = (root / "fow/web/workspace.js").read_text(encoding="utf-8")
+
+    assert "appUpdatePanel({ home: true })" in workspace
+    assert 'data-action="install-update"' in workspace
+    assert 'data-view="settings"' in workspace
+    assert "update.configured === false" in workspace
+    assert "应用更新已禁用" in workspace
 
 
 def test_wheel_metadata_uses_the_canonical_version_source(tmp_path):
@@ -205,7 +271,7 @@ def test_downloads_verifies_and_starts_local_real_payload(installer_server, monk
 
     assert result["started"] is True
     assert Path(result["path"]).read_bytes() == payload
-    assert started[0][0][-2:] == ["/SILENT", "/NORESTART"]
+    assert started[0][0][-3:] == ["/SILENT", "/NORESTART", "/FOWUPDATE"]
 
 
 def test_download_hash_failure_never_starts_installer(installer_server, monkeypatch):
@@ -251,7 +317,7 @@ def test_real_built_exe_round_trip(real_installer_server, monkeypatch):
 
     assert Path(result["path"]).read_bytes() == source.read_bytes()
     assert result["sha256"] == digest
-    assert started[0][0][-2:] == ["/SILENT", "/NORESTART"]
+    assert started[0][0][-3:] == ["/SILENT", "/NORESTART", "/FOWUPDATE"]
 
 
 def test_setup_start_failure_is_reported(installer_server, monkeypatch):

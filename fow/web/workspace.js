@@ -294,6 +294,7 @@ function home() {
       ["已归档与写入", String(archivedCount), "可沉淀技能与经验资产", "archive"],
       ["可用团队 Bot", String((ui.bots || []).length || latestAssets().length), "前往 Bot 库查看大圆桌状态", "bot"],
     ])}
+    ${appUpdatePanel({ home: true })}
     ${
       ui.attentionOnly
         ? `<div class="attention-subbar" role="group" aria-label="按告警级别筛选">
@@ -2030,6 +2031,19 @@ function appearanceSettingsView() {
   </section>`;
 }
 
+function appUpdatePanel({ home = false } = {}) {
+  const update = ui.update || {};
+  if (update.available) {
+    return `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">发现新版本 v${esc(update.version)}，下载后会校验 SHA-256，再启动 Windows Setup。</p><small>${esc(update.assetName || "Windows Setup")} · ${Number(update.sizeBytes || 0).toLocaleString()} bytes · SHA-256 ${esc(update.sha256 || "未提供")}</small>${update.releaseNotes ? `<small>${esc(update.releaseNotes)}</small>` : ""}</div><div class="actions"><button type="button" class="primary" data-action="install-update">下载并安装</button></div></section>`;
+  }
+  if (update.error) {
+    return `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">${esc(update.error)}</p></div>${home ? `<div class="actions"><button type="button" class="plain" data-view="settings">打开设置中的更新</button></div>` : ""}</section>`;
+  }
+  return update.configured === false
+    ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">应用更新已禁用。</p></div>${home ? `<div class="actions"><button type="button" class="plain" data-view="settings">查看更新设置</button></div>` : ""}</section>`
+    : "";
+}
+
 function modelView() {
   const ready = ui.providers.filter((p) => p.models.length),
     inactive = ui.providers.filter((p) => !p.models.length),
@@ -2038,12 +2052,7 @@ function modelView() {
   const i = ui.providers.indexOf(source),
     selected = source?.models.includes(ui.testModel) ? ui.testModel : source?.models[0];
   const probeEfforts = source ? effortValues(source, selected) : [];
-  const update = ui.update || {};
-  const updatePanel = update.available
-    ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">发现新版本 v${esc(update.version)}，下载后会校验 SHA-256，再启动 Windows Setup。</p><small>${esc(update.assetName || "Windows Setup")} · ${Number(update.sizeBytes || 0).toLocaleString()} bytes · SHA-256 ${esc(update.sha256 || "未提供")}</small>${update.releaseNotes ? `<small>${esc(update.releaseNotes)}</small>` : ""}</div><div class="actions"><button type="button" class="primary" data-action="install-update">下载并安装</button></div></section>`
-    : update.error
-      ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">${esc(update.error)}</p></div></section>`
-      : "";
+  const updatePanel = appUpdatePanel();
   return `<section class="page connections">
     <div class="heading">
       <div>

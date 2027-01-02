@@ -25,4 +25,22 @@ Source: "..\dist\windows\{#Version}\frame-our-work.exe"; DestDir: "{app}"
 Name: "{group}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench.Calico"
 Name: "{userdesktop}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; IconFilename: "{app}\frame-our-work.exe"; AppUserModelID: "FrameOurWork.Workbench.Calico"; Tasks: desktopicon
 [Run]
-Filename: "{app}\frame-our-work.exe"; Description: "Launch Frame-Our-Work"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\frame-our-work.exe"; Description: "Launch Frame-Our-Work"; Flags: nowait postinstall; Check: ShouldLaunchAfterUpdate
+[Code]
+function HasUpdateParameter(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if Uppercase(ParamStr(I)) = '/FOWUPDATE' then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+function ShouldLaunchAfterUpdate(): Boolean;
+begin
+  Result := (not WizardSilent) or HasUpdateParameter();
+end;
