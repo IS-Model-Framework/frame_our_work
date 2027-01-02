@@ -108,7 +108,7 @@ def test_dashboard_endpoint_requires_execute_permission(tmp_path):
                 conn.close()
 
         assert request(tokens["uid-a"])[0] == 200
-        assert request(tokens["uid-r"]) == (403, {"error": "褰撳墠鎴愬憳娌℃湁 SkyPilot 鍏ュ彛鏉冮檺"})
+        assert request(tokens["uid-r"]) == (403, {"error": "当前成员没有 SkyPilot 入口权限"})
         del h.members["uid-a"]
         assert request(tokens["uid-a"])[0] == 403
     finally:

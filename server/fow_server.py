@@ -505,6 +505,22 @@ class Hub:
          token_hash TEXT PRIMARY KEY, subject TEXT NOT NULL, expires_at REAL NOT NULL,
          created_at TEXT NOT NULL);
         """)
+        run_artifact_pk = {
+            row[1]: row[5]
+            for row in self.db.execute("PRAGMA table_info(run_artifacts)")
+        }
+        if run_artifact_pk and run_artifact_pk.get("artifact_id") == 3:
+            self.db.executescript(
+                """
+                ALTER TABLE run_artifacts RENAME TO run_artifacts_legacy;
+                CREATE TABLE run_artifacts(
+                    corp TEXT, team TEXT, artifact_id TEXT, run_id TEXT, content TEXT, updated TEXT,
+                    PRIMARY KEY(corp,team,run_id,artifact_id));
+                INSERT INTO run_artifacts(corp,team,artifact_id,run_id,content,updated)
+                    SELECT corp,team,artifact_id,run_id,content,updated FROM run_artifacts_legacy;
+                DROP TABLE run_artifacts_legacy;
+                """
+            )
         db_path = Path(path) if str(path) != ":memory:" else ROOT / "data"
         with self.db:
             ensure_team_data_schema(self.db)
@@ -1171,17 +1187,26 @@ class Hub:
             (self.corp, principal["team"]),
         ):
             runs[row["run_id"]] = json.loads(row["content"] or "{}")
-        events = self.db.execute(
+        event_rows = self.db.execute(
             "SELECT run_id,content FROM run_events WHERE corp=? AND team=? ORDER BY seq",
             (self.corp, principal["team"]),
         ).fetchall()
         activity = {}
-        for row in events:
-            event = json.loads(row["content"] or "{}")
+        for row in event_rows or ():
+            try:
+                event = json.loads(row["content"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(event, dict):
+                continue
             bot_id = event.get("botId") or event.get("bot_id")
             if not bot_id:
-                data = event.get("data") or event.get("payload") or {}
-                bot_id = data.get("botId") or data.get("bot_id") if isinstance(data, dict) else None
+                payload = event.get("data") or event.get("payload") or {}
+                bot_id = (
+                    payload.get("botId") or payload.get("bot_id")
+                    if isinstance(payload, dict)
+                    else None
+                )
             if not bot_id:
                 continue
             item = activity.setdefault(bot_id, {"count": 0, "runs": set(), "last": None})
@@ -1192,9 +1217,9 @@ class Hub:
         for bot in rows:
             item = activity.get(bot["bot_id"], {"count": 0, "runs": set(), "last": None})
             active_runs = [
-                {"runId": run_id, "status": data.get("status", "running")}
+                {"runId": run_id, "status": (runs.get(run_id) or {}).get("status", "running")}
                 for run_id in sorted(item["runs"])
-                if str(runs.get(run_id, {}).get("status", "running")) not in terminal
+                if str((runs.get(run_id) or {}).get("status", "running")) not in terminal
             ]
             status = "busy" if active_runs else "idle"
             bot.update(
@@ -1483,7 +1508,53 @@ class Hub:
             return saved
 
     def _run_summary_for(self, principal, run_id):
-        run_id = self._resolve_run_id(principal, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(principal, requested_id)
+        if len(storage_ids) > 1:
+            rows = [
+                self.db.execute(
+                    "SELECT content FROM run_runs WHERE corp=? AND team=? AND run_id=?",
+                    (self.corp, principal["team"], storage_id),
+                ).fetchone()
+                for storage_id in storage_ids
+            ]
+            rows = [row for row in rows if row]
+            if not rows:
+                raise Problem(404, "run not found")
+            result = redact(json.loads(rows[-1][0] or "{}"))
+            events = []
+            artifacts = []
+            for storage_id in storage_ids:
+                events.extend(
+                    redact(json.loads(item[0] or "{}"))
+                    for item in self.db.execute(
+                        "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? ORDER BY seq",
+                        (self.corp, principal["team"], storage_id),
+                    )
+                )
+                artifacts.extend(
+                    project_artifact(
+                        {key: value for key, value in json.loads(item[0] or "{}").items()
+                         if key not in ("content", "path", "localPath")},
+                        team_id=principal["team"], run_id=storage_id,
+                    )
+                    for item in self.db.execute(
+                        "SELECT content FROM run_artifacts WHERE corp=? AND team=? AND run_id=? ORDER BY updated,artifact_id",
+                        (self.corp, principal["team"], storage_id),
+                    )
+                )
+            events.sort(key=lambda item: (item.get("updated", ""), item.get("seq", 0)))
+            for seq, event in enumerate(events, 1):
+                event["seq"] = seq
+                event.setdefault("trialId", event.get("runId"))
+                event["runId"] = requested_id
+            result["runId"] = requested_id
+            result["workId"] = requested_id
+            result["trialIds"] = storage_ids
+            result["events"] = events
+            result["artifacts"] = artifacts
+            return result
+        run_id = storage_ids[0]
         row = self.db.execute("SELECT content FROM run_runs WHERE corp=? AND team=? AND run_id=?", (self.corp, principal["team"], run_id)).fetchone()
         if not row:
             raise Problem(404, "run not found")
@@ -1536,23 +1607,30 @@ class Hub:
             raise Problem(403, "当前成员没有读取权限")
         return self._run_summary_for(p, run_id)
 
-    def _resolve_run_id(self, principal, run_id):
-        direct = self.db.execute(
-            "SELECT 1 FROM run_runs WHERE corp=? AND team=? AND run_id=?",
-            (self.corp, principal["team"], run_id),
-        ).fetchone()
-        if direct:
-            return run_id
-        for row in self.db.execute(
-            "SELECT run_id,content FROM run_runs WHERE corp=? AND team=?",
+    def _run_storage_ids(self, principal, run_id):
+        requested = str(run_id).strip()
+        rows = self.db.execute(
+            "SELECT run_id,content FROM run_runs WHERE corp=? AND team=? ORDER BY updated,run_id",
             (self.corp, principal["team"]),
-        ):
+        ).fetchall()
+        decoded = []
+        for row in rows:
             try:
-                if json.loads(row["content"] or "{}").get("trialId") == run_id:
-                    return row["run_id"]
-            except (TypeError, ValueError):
-                continue
-        return run_id
+                decoded.append((row["run_id"], json.loads(row["content"] or "{}")))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                decoded.append((row["run_id"], {}))
+        trial_matches = [storage_id for storage_id, data in decoded if data.get("trialId") == requested]
+        if trial_matches:
+            return trial_matches
+        work_matches = [storage_id for storage_id, data in decoded if data.get("workId") == requested]
+        if work_matches:
+            return work_matches
+        if any(storage_id == requested for storage_id, _ in decoded):
+            return [requested]
+        return [requested]
+
+    def _resolve_run_id(self, principal, run_id):
+        return self._run_storage_ids(principal, run_id)[0]
 
     def compare_runs(self, token, run_ids=()):
         p = self.principal(token)
@@ -1614,7 +1692,32 @@ class Hub:
             raise Problem(403, "当前成员没有读取权限")
         if after < 0 or limit < 1:
             raise ValueError
-        run_id = self._resolve_run_id(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
+        if len(storage_ids) > 1:
+            events = []
+            for storage_id in storage_ids:
+                events.extend(
+                    redact(json.loads(row[0] or "{}"))
+                    for row in self.db.execute(
+                        "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? ORDER BY seq",
+                        (self.corp, p["team"], storage_id),
+                    )
+                )
+            events.sort(key=lambda item: (item.get("updated", ""), item.get("seq", 0)))
+            for seq, event in enumerate(events, 1):
+                event["seq"] = seq
+                event.setdefault("trialId", event.get("runId"))
+                event["runId"] = requested_id
+            items = events[after : after + min(limit, 500)]
+            return {
+                "runId": requested_id,
+                "events": items,
+                "afterSeq": after,
+                "nextSeq": items[-1]["seq"] if items else after,
+                "hasMore": len(events) > after + len(items),
+            }
+        run_id = storage_ids[0]
         rows = self.db.execute(
             "SELECT content FROM run_events WHERE corp=? AND team=? AND run_id=? AND seq>? ORDER BY seq LIMIT ?",
             (self.corp, p["team"], run_id, after, min(limit, 500) + 1),
@@ -2325,16 +2428,24 @@ class Hub:
         p = self.principal(token)
         if not self.can(p, "read"):
             raise Problem(403, "team read permission required")
-        self._run_index(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
+        if not self.db.execute(
+            "SELECT 1 FROM run_runs WHERE corp=? AND team=? AND run_id IN (%s) LIMIT 1"
+            % ",".join("?" for _ in storage_ids),
+            (self.corp, p["team"], *storage_ids),
+        ).fetchone():
+            raise Problem(404, "run not found")
         rows = self.db.execute(
-            "SELECT * FROM fow_roundtable_members WHERE corp=? AND team=? AND run_id=? ORDER BY created_at,member_id LIMIT ? OFFSET ?",
-            (self.corp, p["team"], run_id, min(max(int(limit), 1), 500), max(int(after), 0)),
+            "SELECT * FROM fow_roundtable_members WHERE corp=? AND team=? AND run_id IN (%s) ORDER BY created_at,member_id LIMIT ? OFFSET ?"
+            % ",".join("?" for _ in storage_ids),
+            (self.corp, p["team"], *storage_ids, min(max(int(limit), 1), 500), max(int(after), 0)),
         ).fetchall()
         members = [
             {"memberId": r["member_id"], "botId": r["bot_id"], "botVersion": r["bot_version"], "source": r["source"], "invitedBy": r["invited_by"], "receiptId": r["receipt_id"], "createdAt": r["created_at"]}
             for r in rows
         ]
-        return {"runId": run_id, "members": members, "after": max(int(after), 0), "next": max(int(after), 0) + len(members)}
+        return {"runId": requested_id, "members": members, "after": max(int(after), 0), "next": max(int(after), 0) + len(members)}
 
     def invite_roundtable(self, token, run_id, body):
         p = self.principal(token)
@@ -2382,17 +2493,25 @@ class Hub:
         p = self.principal(token)
         if not self.can(p, "read"):
             raise Problem(403, "team read permission required")
-        self._run_index(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
+        if not self.db.execute(
+            "SELECT 1 FROM run_runs WHERE corp=? AND team=? AND run_id IN (%s) LIMIT 1"
+            % ",".join("?" for _ in storage_ids),
+            (self.corp, p["team"], *storage_ids),
+        ).fetchone():
+            raise Problem(404, "run not found")
         rows = self.db.execute(
-            "SELECT content FROM run_artifacts WHERE corp=? AND team=? AND run_id=? ORDER BY updated,artifact_id",
-            (self.corp, p["team"], run_id),
+            "SELECT content,run_id FROM run_artifacts WHERE corp=? AND team=? AND run_id IN (%s) ORDER BY updated,artifact_id"
+            % ",".join("?" for _ in storage_ids),
+            (self.corp, p["team"], *storage_ids),
         ).fetchall()
         return {
             "runId": run_id,
             "artifacts": [
                 project_artifact(
                     {key: value for key, value in json.loads(row[0]).items() if key not in ("content", "path", "localPath")},
-                    team_id=p["team"], run_id=run_id,
+                    team_id=p["team"], run_id=row["run_id"],
                 )
                 for row in rows
             ],
@@ -2725,7 +2844,17 @@ class Hub:
             raise Problem(403, "当前成员没有执行权限")
         if not isinstance(artifact, dict) or not artifact.get("artifactId"):
             raise ValueError
-        run_id = self._resolve_run_id(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
+        if len(storage_ids) > 1 and artifact.get("artifactId"):
+            existing = self.db.execute(
+                "SELECT run_id FROM run_artifacts WHERE corp=? AND team=? AND artifact_id=? AND run_id IN (%s) LIMIT 1"
+                % ",".join("?" for _ in storage_ids),
+                (self.corp, p["team"], artifact["artifactId"], *storage_ids),
+            ).fetchone()
+            run_id = existing["run_id"] if existing else storage_ids[0]
+        else:
+            run_id = storage_ids[0]
         self._run_index(p, run_id)
         row = project_artifact(artifact, team_id=p["team"], run_id=run_id)
         with self.changed, self.db:
@@ -2756,7 +2885,17 @@ class Hub:
             raise ValueError("contentBase64 is invalid") from None
         if not content or len(content) > self._artifact_max_bytes():
             raise Problem(413, "artifact content exceeds the configured limit")
-        run_id = self._resolve_run_id(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
+        if len(storage_ids) > 1:
+            existing = self.db.execute(
+                "SELECT run_id FROM run_artifacts WHERE corp=? AND team=? AND artifact_id=? AND run_id IN (%s) LIMIT 1"
+                % ",".join("?" for _ in storage_ids),
+                (self.corp, p["team"], artifact_id, *storage_ids),
+            ).fetchone()
+            run_id = existing["run_id"] if existing else storage_ids[0]
+        else:
+            run_id = storage_ids[0]
         with self.changed, self.db:
             self._run_index(p, run_id)
             row = self.db.execute(
@@ -2816,19 +2955,21 @@ class Hub:
         p = self.principal(token)
         if not self.can(p, "download"):
             raise Problem(403, "artifact content read permission required")
-        run_id = self._resolve_run_id(p, run_id)
+        requested_id = str(run_id)
+        storage_ids = self._run_storage_ids(p, requested_id)
         row = self.db.execute(
-            """SELECT b.sha256,b.size,b.content_type,b.content_blob,c.created_at
+            """SELECT b.sha256,b.size,b.content_type,b.content_blob,c.created_at,c.run_id
                FROM fow_artifact_content c JOIN fow_artifact_blobs b
                  ON b.corp=c.corp AND b.team=c.team AND b.sha256=c.sha256
-               WHERE c.corp=? AND c.team=? AND c.run_id=? AND c.artifact_id=?""",
-            (self.corp, p["team"], run_id, artifact_id),
+               WHERE c.corp=? AND c.team=? AND c.artifact_id=? AND c.run_id IN (%s)
+               ORDER BY c.created_at DESC LIMIT 1""" % ",".join("?" for _ in storage_ids),
+            (self.corp, p["team"], artifact_id, *storage_ids),
         ).fetchone()
         if not row:
             raise Problem(404, "artifact not found")
         return {
             "artifactId": artifact_id,
-            "runId": run_id,
+            "runId": row["run_id"],
             "sha256": row["sha256"],
             "size": row["size"],
             "contentType": row["content_type"],

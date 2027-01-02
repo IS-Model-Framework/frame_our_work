@@ -281,7 +281,8 @@ class TeamSession:
                 work = self.store.get_work(trial["workId"])
                 if work["created_by"] != self.me["member"]:
                     continue
-                run_id = work["work_id"]
+                # Each trial is an independent shared Run; Work ID remains metadata and lookup alias.
+                run_id = trial_id
                 shared_artifacts = []
                 for item in trial["artifacts"]:
                     if not (item.get("shared") or item.get("scope") == "team"):
@@ -574,10 +575,24 @@ class DesktopTeam:
         return {"ok": True, "imported": counts}
 
     def _local_bot_catalog(self):
-        code, result = self.session.api.dispatch("GET", "/api/v2/bots", None)
-        if code != 200:
+        api = getattr(self.session, "api", None)
+        if api is None:
             return []
-        return [bot for bot in result.get("bots", []) if bot.get("source") == "builtin"]
+        list_bots = getattr(api, "_list_bots", None)
+        if not callable(list_bots):
+            return []
+        return [bot for bot in list_bots() if bot.get("source") == "builtin"]
+
+    def _local_bot_activity(self):
+        api = getattr(self.session, "api", None)
+        activity = getattr(api, "_bots_activity", None) if api is not None else None
+        return activity() if callable(activity) else None
+
+    def _local_dispatch(self, method, path, body):
+        api = getattr(self.session, "api", None)
+        if api is None:
+            return 404, {"error": "local API unavailable"}
+        return api.dispatch(method, path, body)
 
     def _team_bots(self):
         s = self.session
@@ -590,25 +605,24 @@ class DesktopTeam:
     def _team_bot_activity(self):
         s = self.session
         remote = s.client.request("/api/v2/bots/activity", None, s.token)
-        local_code, local = s.api.dispatch("GET", "/api/v2/bots/activity", None)
-        if local_code == 200:
+        local = self._local_bot_activity()
+        if local:
+            before = len(remote.get("bots", []))
             for bot in local.get("bots", []):
                 if bot.get("source") == "builtin":
                     if not any(item.get("bot_id") == bot.get("bot_id") for item in remote.get("bots", [])):
                         remote.setdefault("bots", []).append(bot)
-        remote["bots"] = sorted(
-            {bot.get("bot_id"): bot for bot in remote.get("bots", []) if bot.get("bot_id")}.values(),
-            key=lambda bot: bot.get("bot_id", ""),
-        )
-        summary = {"total": len(remote["bots"]), "busy": 0, "waiting_acceptance": 0, "idle": 0}
-        for bot in remote["bots"]:
-            summary[bot.get("status", "idle")] = summary.get(bot.get("status", "idle"), 0) + 1
-        remote["summary"] = {
-            "total": summary["total"],
-            "busy": summary["busy"],
-            "waiting_acceptance": summary["waiting_acceptance"],
-            "idle": summary["idle"],
-        }
+            if len(remote.get("bots", [])) != before:
+                remote["bots"] = sorted(
+                    {bot.get("bot_id"): bot for bot in remote.get("bots", []) if bot.get("bot_id")}.values(),
+                    key=lambda bot: bot.get("bot_id", ""),
+                )
+                remote["summary"] = {
+                    "total": len(remote["bots"]),
+                    "busy": sum(bot.get("status") == "busy" for bot in remote["bots"]),
+                    "waiting_acceptance": sum(bot.get("status") == "waiting_acceptance" for bot in remote["bots"]),
+                    "idle": sum(bot.get("status", "idle") == "idle" for bot in remote["bots"]),
+                }
         return remote
 
     def dispatch(self, method, path, body):
@@ -753,7 +767,7 @@ class DesktopTeam:
                         )
                     except RemoteServerError as exc:
                         if exc.status == 404 and method == "GET":
-                            local_code, local_result = s.api.dispatch(method, raw_path, body)
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
                             if local_code != 404:
                                 return local_code, local_result
                         return exc.status, {
@@ -762,7 +776,7 @@ class DesktopTeam:
                             "upstreamStatus": exc.status,
                         }
                 if method == "POST" and path in ("/api/v2/models/test", "/api/v2/providers"):
-                    return s.api.dispatch(method, raw_path, body)
+                    return self._local_dispatch(method, raw_path, body)
                 if method == "POST" and s.me["role"] == "reader":
                     return 403, {"error": "当前账号为只读角色"}
                 if (
@@ -778,7 +792,7 @@ class DesktopTeam:
                         )
                     except RemoteServerError as exc:
                         if exc.status == 404 and method == "GET":
-                            local_code, local_result = s.api.dispatch(method, raw_path, body)
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
                             if local_code != 404:
                                 return local_code, local_result
                         return exc.status, {
@@ -801,7 +815,7 @@ class DesktopTeam:
                         return 200, s.client.request(raw_path, None, s.token)
                     except RemoteServerError as exc:
                         if exc.status == 404:
-                            local_code, local_result = s.api.dispatch(method, raw_path, body)
+                            local_code, local_result = self._local_dispatch(method, raw_path, body)
                             if local_code != 404:
                                 return local_code, local_result
                         return exc.status, {
@@ -809,7 +823,7 @@ class DesktopTeam:
                             "source": "hub",
                             "upstreamStatus": exc.status,
                         }
-                code, result = s.api.dispatch(method, path, body)
+                code, result = self._local_dispatch(method, path, body)
                 if method == "POST" and code < 300:
                     s.wake.set()
                 if path == "/api/v2/overview" and code == 200:
