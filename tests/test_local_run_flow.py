@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -321,6 +322,164 @@ def test_local_run_lifecycle_pause_resume_result_and_artifacts(tmp_path):
         api.executor.close()
         store.close()
         stub.close()
+
+
+def test_local_run_cc_switch_live_smoke(tmp_path):
+    """Run the opt-in smoke against the configured CC Switch source, never a stub."""
+    if os.getenv("FOW_LIVE_CC_SWITCH") != "1":
+        pytest.skip("Set FOW_LIVE_CC_SWITCH=1 to enable the real CC Switch smoke test")
+
+    repo, _ = _make_git_repo(tmp_path, "cc-switch-live-repo")
+    registry = providers.Providers()
+    sources = registry.sources()
+    configured = next(
+        (
+            (source_id, source)
+            for source_id, source in sources.items()
+            if source.get("agent") == "codex"
+            and source.get("key")
+            and source.get("models")
+            and source.get("wire") in ("chat", "responses")
+        ),
+        None,
+    )
+    if configured is None:
+        registry.close()
+        pytest.fail("No usable CC Switch Codex source with configured credentials was found")
+
+    source_id, source = configured
+    model = source["models"][0]
+    nonce = "F25_LIVE_" + secrets.token_hex(10).upper()
+    invalid_key = "F25_INVALID_CREDENTIAL_" + secrets.token_hex(10).upper()
+    store = FowStore(tmp_path / "cc-switch-live.db")
+    api = FowApi(store, actor="f25-live-smoke")
+    api.executor.providers = registry
+    api.executor.interval = 0
+
+    def assert_not_leaked(payload, secret):
+        assert not (isinstance(secret, str) and secret and secret in payload), "credential leaked"
+
+    def start_run(agent, objective, criteria):
+        st, draft = api.dispatch(
+            "POST",
+            "/api/v2/works",
+            {
+                "profile": LOCAL_RUN_PROFILE,
+                "title": "F25 CC Switch live smoke",
+                "objective": objective,
+                "repo": str(repo),
+                "branch": "main",
+                "workflow": "local-agent-verify",
+                "acceptanceCriteria": criteria,
+                "agent": agent,
+            },
+        )
+        assert st == 201, draft
+        wid = draft["work_id"]
+        st, frozen = api.dispatch(
+            "POST",
+            f"/api/v2/works/{wid}/contract/freeze",
+            {"confirmed": True, "digest": draft["draft"]["digest"], "version": draft["version"]},
+        )
+        assert st == 200, frozen
+        st, started = api.dispatch(
+            "POST", f"/api/v2/works/{wid}/start", {"version": frozen["version"]}
+        )
+        assert st == 202, started
+        if api.executor.worker:
+            api.executor.worker.join(120)
+        return wid, store.get_work(wid)
+
+    try:
+        wid, work = start_run(
+            {"id": source_id, "model": model, "label": source["label"]},
+            f"Output exactly this nonce and nothing else: {nonce}",
+            f"The Result response must equal exactly {nonce}; do not add punctuation or explanation.",
+        )
+        assert work["status"] == "waiting_approval"
+        calls = [event["payload"] for event in work["evidence"] if event["kind"] == "model_call"]
+        outputs = [event["payload"] for event in work["evidence"] if event["kind"] == "agent_output"]
+        assert len(calls) == 1
+        assert len(outputs) == 1
+        assert calls[0]["status"] == "ok"
+        assert outputs[0]["output"].strip() == nonce
+        assert calls[0]["executionId"] == outputs[0]["executionId"]
+
+        st, result = api.dispatch("GET", f"/api/v2/works/{wid}/result", None)
+        assert st == 200
+        assert result["runId"] == wid
+        assert result["agentOutputSummary"] == nonce
+        st, page = api.dispatch(
+            "GET", f"/api/v2/runs/{wid}/events?afterSeq=0&limit=100", None
+        )
+        assert st == 200
+        call_event = next(event for event in page["events"] if event["type"] == "agent_progress")
+        output_event = next(event for event in page["events"] if event["type"] == "agent_output")
+        assert call_event["payload"]["executionId"] == outputs[0]["executionId"]
+        assert output_event["payload"]["executionId"] == outputs[0]["executionId"]
+        st, artifact = api.dispatch(
+            "GET", f"/api/v2/runs/{wid}/artifacts/agent-output-md", None
+        )
+        assert st == 200
+        assert nonce in artifact["content"]
+        print(f"F25_CC_SWITCH_LIVE run_id={wid[:8]}...{wid[-8:]} output_exact=True events_linked=True")
+
+        invalid_source_id = registry.add(
+            {
+                "base": source["base"],
+                "model": model,
+                "wire": source["wire"],
+                "apiKey": invalid_key,
+            }
+        )
+        invalid_wid, invalid_work = start_run(
+            {"id": invalid_source_id, "model": model},
+            "Output exactly INVALID",
+            "This run must expose the upstream authentication failure and must not fall back.",
+        )
+        assert invalid_work["status"] == "blocked"
+        invalid_block = next(
+            event["payload"]
+            for event in reversed(invalid_work["evidence"])
+            if event["kind"] == "blocked"
+        )
+        assert invalid_block["code"] == "agent_invocation_failed"
+        assert "HTTP 401" in invalid_block["reason"]
+        assert not any(event["kind"] == "agent_output" for event in invalid_work["evidence"])
+        assert_not_leaked(json.dumps(invalid_work, ensure_ascii=False), invalid_key)
+        assert invalid_wid != wid
+
+        missing_wid, missing_work = start_run(
+            {"id": "missing-cc-switch-source", "model": model},
+            "This run must stop before invocation",
+            "Missing authorization must be reported without a fallback provider.",
+        )
+        assert missing_work["status"] == "blocked"
+        missing_block = next(
+            event["payload"]
+            for event in reversed(missing_work["evidence"])
+            if event["kind"] == "blocked"
+        )
+        assert missing_block["code"] == "agent_unavailable"
+        assert not any(
+            event["kind"] in ("model_call", "agent_output") for event in missing_work["evidence"]
+        )
+        assert missing_wid not in {wid, invalid_wid}
+        print(
+            f"F25_CC_SWITCH_AUTH invalid_run={invalid_wid[:8]}...{invalid_wid[-8:]} "
+            f"blocked=agent_invocation_failed missing_run={missing_wid[:8]}...{missing_wid[-8:]} "
+            "blocked=agent_unavailable"
+        )
+
+        recorded = json.dumps(
+            {"work": work, "result": result, "events": page, "artifact": artifact},
+            ensure_ascii=False,
+        )
+        assert_not_leaked(recorded, source["key"])
+        assert "apiKey" not in recorded
+    finally:
+        api.executor.close()
+        store.close()
 
 
 def test_local_run_agent_call_does_not_hold_store_lock_or_commit_late_result(tmp_path):
