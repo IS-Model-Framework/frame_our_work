@@ -63,6 +63,7 @@ def test_ci_workflow_contract_and_hardening() -> None:
     assert "ruff check" in raw
     assert "node --check" in raw
     assert "python -m pytest" in raw
+    assert "tzdata" in raw
     assert "packaging/windows/setup.iss" in raw
     assert "stage-iscc-dummy" in raw
 
@@ -89,10 +90,10 @@ def test_release_workflow_contract_and_hardening() -> None:
     assert "actions/setup-python@v5" in uses
     assert "actions/upload-artifact@v4" in uses
 
-    # Fail-closed main ancestry check, Pillow dependency, clean build, smoke, and conditional publish.
+    # Fail-closed main ancestry check, Pillow/tzdata dependencies, clean build, smoke, and conditional publish.
     assert "git fetch --no-tags origin main" in raw
     assert "git merge-base --is-ancestor HEAD origin/main" in raw
-    assert 'pip install -e ".[packaging]" pillow' in raw
+    assert 'pip install -e ".[packaging]" pillow tzdata' in raw
     assert "python packaging/windows/build.py" in raw
     assert "scripts/windows_release_smoke.py verify-and-smoke" in raw
     assert "should_publish == 'true'" in raw

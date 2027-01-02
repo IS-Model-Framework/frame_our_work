@@ -104,8 +104,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install --upgrade pip
-          # Pillow is required by packaging/windows/make_icon.py in addition to [packaging].
-          python -m pip install -e ".[packaging]" pillow
+          # Pillow is required by packaging/windows/make_icon.py; tzdata provides IANA timezones for zoneinfo on Windows.
+          python -m pip install -e ".[packaging]" pillow tzdata
 
       - name: Ensure Inno Setup (ISCC.exe) is available
         id: iscc
