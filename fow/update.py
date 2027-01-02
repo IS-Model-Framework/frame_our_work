@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -91,7 +92,7 @@ def update_status() -> dict:
     """Return update metadata without making an installer executable."""
     try:
         manifest = _manifest_from_env() or _manifest_from_url()
-    except (HTTPError, URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (HTTPError, URLError, IncompleteRead, OSError, ValueError, json.JSONDecodeError) as exc:
         return {
             "available": False,
             "currentVersion": APP_VERSION,

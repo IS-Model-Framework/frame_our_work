@@ -27,7 +27,20 @@ Name: "{userdesktop}\Frame-Our-Work"; Filename: "{app}\frame-our-work.exe"; Icon
 [Run]
 Filename: "{app}\frame-our-work.exe"; Description: "Launch Frame-Our-Work"; Flags: nowait postinstall; Check: ShouldLaunchAfterUpdate
 [Code]
+function HasUpdateParameter(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if Uppercase(ParamStr(I)) = '/FOWUPDATE' then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
 function ShouldLaunchAfterUpdate(): Boolean;
 begin
-  Result := (not WizardSilent) or CmdLineParamExists('/FOWUPDATE');
+  Result := (not WizardSilent) or HasUpdateParameter();
 end;

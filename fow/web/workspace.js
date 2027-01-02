@@ -2039,8 +2039,8 @@ function appUpdatePanel({ home = false } = {}) {
   if (update.error) {
     return `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">${esc(update.error)}</p></div>${home ? `<div class="actions"><button type="button" class="plain" data-view="settings">打开设置中的更新</button></div>` : ""}</section>`;
   }
-  return home && update.configured === false
-    ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">可在设置中查看更新状态。</p></div><div class="actions"><button type="button" class="plain" data-view="settings">查看更新设置</button></div></section>`
+  return update.configured === false
+    ? `<section class="source-panel app-update" role="status"><div><h2>应用更新</h2><p class="sub">应用更新已禁用。</p></div>${home ? `<div class="actions"><button type="button" class="plain" data-view="settings">查看更新设置</button></div>` : ""}</section>`
     : "";
 }
 

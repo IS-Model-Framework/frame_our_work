@@ -7,6 +7,7 @@ import json
 import runpy
 import shutil
 import threading
+from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,22 @@ def test_update_status_allows_explicit_manifest_disable(monkeypatch):
     assert result == {"available": False, "currentVersion": APP_VERSION, "configured": False}
 
 
+def test_update_status_handles_incomplete_manifest_response(monkeypatch):
+    monkeypatch.delenv("FOW_UPDATE_MANIFEST", raising=False)
+    monkeypatch.setenv("FOW_UPDATE_MANIFEST_URL", "https://updates.example.test/app-update.json")
+
+    def fail_urlopen(request, timeout):
+        raise IncompleteRead(b'{"version":', 32)
+
+    monkeypatch.setattr(update, "urlopen", fail_urlopen)
+
+    result = update_status()
+
+    assert result["available"] is False
+    assert result["currentVersion"] == APP_VERSION
+    assert "IncompleteRead" in result["error"]
+
+
 def test_packaging_uses_the_canonical_version_source():
     build = runpy.run_path(str(Path(__file__).parents[1] / "packaging/windows/build.py"))
     setup = (Path(__file__).parents[1] / "packaging/windows/setup.iss").read_text(encoding="utf-8")
@@ -108,7 +125,9 @@ def test_packaging_uses_the_canonical_version_source():
         "setup.iss",
     ]
     assert "skipifsilent" not in setup
-    assert "CmdLineParamExists('/FOWUPDATE')" in setup
+    assert "ParamCount" in setup
+    assert "ParamStr(I)" in setup
+    assert "CmdLineParamExists" not in setup
 
 
 def test_home_has_a_direct_update_entry_and_settings_link():
@@ -118,6 +137,8 @@ def test_home_has_a_direct_update_entry_and_settings_link():
     assert "appUpdatePanel({ home: true })" in workspace
     assert 'data-action="install-update"' in workspace
     assert 'data-view="settings"' in workspace
+    assert "update.configured === false" in workspace
+    assert "应用更新已禁用" in workspace
 
 
 def test_wheel_metadata_uses_the_canonical_version_source(tmp_path):
