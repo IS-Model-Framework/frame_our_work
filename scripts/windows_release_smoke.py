@@ -23,6 +23,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 UTF8_BOM = b"\xef\xbb\xbf"
+ISCC_DUMMY_MARKER = ".fow-iscc-dummy-marker"
 
 
 def read_app_version(repo_root: Path = ROOT) -> str:
@@ -53,6 +54,90 @@ def validate_release_tag(app_version: str, tag: str | None = None) -> str:
             f"Release tag {candidate!r} does not match canonical APP_VERSION tag {expected!r}"
         )
     return expected
+
+
+def parse_ls_remote_tag_commit(stdout: str, tag: str) -> str | None:
+    """Resolve commit SHA for a remote tag from `git ls-remote --tags` output.
+
+    Supports both lightweight tags (`refs/tags/<tag>`) and annotated tags
+    (prefers peeled `refs/tags/<tag>^{}`). Returns None when the tag does not exist.
+    """
+    direct_ref = f"refs/tags/{tag}"
+    peeled_ref = f"refs/tags/{tag}^{{}}"
+    direct_sha: str | None = None
+    peeled_sha: str | None = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        sha, ref = parts[0].lower(), parts[1]
+        if ref == peeled_ref:
+            peeled_sha = sha
+        elif ref == direct_ref:
+            direct_sha = sha
+    return peeled_sha or direct_sha
+
+
+def verify_remote_tag_matches_commit(
+    tag: str,
+    expected_commit_sha: str,
+    *,
+    remote: str = "origin",
+    repo_root: Path = ROOT,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> dict[str, Any]:
+    """Fail closed if remote tag already exists and points to a different commit."""
+    clean_tag = tag.strip()
+    expected = expected_commit_sha.strip().lower()
+    if not clean_tag:
+        raise ValueError("Release tag must be non-empty")
+    if not expected:
+        raise ValueError("Expected commit SHA must be non-empty")
+
+    completed = runner(
+        [
+            "git",
+            "ls-remote",
+            "--tags",
+            remote,
+            f"refs/tags/{clean_tag}",
+            f"refs/tags/{clean_tag}^{{}}",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"Failed to query remote tag {clean_tag!r} on {remote!r} "
+            f"(exit {completed.returncode}): {completed.stdout}{completed.stderr}"
+        )
+
+    resolved = parse_ls_remote_tag_commit(completed.stdout, clean_tag)
+    if resolved is None:
+        return {
+            "tag": clean_tag,
+            "remote": remote,
+            "exists": False,
+            "resolvedCommit": None,
+            "expectedCommit": expected,
+        }
+    if resolved != expected:
+        raise ValueError(
+            f"Refusing to publish {clean_tag!r}: remote tag already resolves to commit "
+            f"{resolved}, which does not match HEAD {expected}."
+        )
+    return {
+        "tag": clean_tag,
+        "remote": remote,
+        "exists": True,
+        "resolvedCommit": resolved,
+        "expectedCommit": expected,
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -524,26 +609,63 @@ def _cmd_version(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_stage_iscc_dummy(args: argparse.Namespace) -> int:
-    app_version = read_app_version(ROOT)
-    dist_dir = ROOT / "packaging" / "dist" / "windows" / app_version
-    if args.cleanup:
-        shutil.rmtree(dist_dir, ignore_errors=True)
-        print(f"cleaned: {dist_dir}")
-        return 0
+def stage_iscc_dummy(repo_root: Path = ROOT, *, cleanup: bool = False) -> dict[str, Any]:
+    """Stage or clean up a dummy frame-our-work.exe while protecting real build outputs."""
+    app_version = read_app_version(repo_root)
+    dist_dir = repo_root / "packaging" / "dist" / "windows" / app_version
+    marker = dist_dir / ISCC_DUMMY_MARKER
+
+    if cleanup:
+        if not dist_dir.exists():
+            return {"cleaned": False, "distDir": str(dist_dir), "reason": "not-found"}
+        if not marker.is_file():
+            raise RuntimeError(
+                f"Refusing to clean {dist_dir}: missing dummy marker {ISCC_DUMMY_MARKER!r} "
+                "(directory may contain real build artifacts)."
+            )
+        shutil.rmtree(dist_dir)
+        return {"cleaned": True, "distDir": str(dist_dir)}
+
+    if dist_dir.exists():
+        if not dist_dir.is_dir():
+            raise RuntimeError(f"Expected directory at {dist_dir}, found non-directory path.")
+        if any(dist_dir.iterdir()) and not marker.is_file():
+            raise RuntimeError(
+                f"Refusing to stage dummy ISCC files into non-empty directory {dist_dir} "
+                f"without marker {ISCC_DUMMY_MARKER!r} (may contain real build artifacts)."
+            )
+
     dist_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        "staged by scripts/windows_release_smoke.py stage-iscc-dummy\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     dummy_exe = dist_dir / "frame-our-work.exe"
     dummy_exe.write_bytes(b"MZ\x00\x00frame-our-work-ci-iscc-placeholder\n")
-    print(
-        json.dumps(
-            {
-                "version": app_version,
-                "distDir": str(dist_dir),
-                "dummyExe": str(dummy_exe),
-                "expectedInstaller": str(dist_dir / f"Frame-Our-Work-{app_version}-Setup.exe"),
-            }
-        )
+    return {
+        "version": app_version,
+        "distDir": str(dist_dir),
+        "marker": str(marker),
+        "dummyExe": str(dummy_exe),
+        "expectedInstaller": str(dist_dir / f"Frame-Our-Work-{app_version}-Setup.exe"),
+    }
+
+
+def _cmd_stage_iscc_dummy(args: argparse.Namespace) -> int:
+    result = stage_iscc_dummy(ROOT, cleanup=bool(args.cleanup))
+    print(json.dumps(result))
+    return 0
+
+
+def _cmd_verify_remote_tag(args: argparse.Namespace) -> int:
+    result = verify_remote_tag_matches_commit(
+        args.tag,
+        args.commit_sha,
+        remote=args.remote,
+        repo_root=ROOT,
     )
+    print(json.dumps(result))
     return 0
 
 
@@ -637,6 +759,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stage_cmd.add_argument("--cleanup", action="store_true", help="Remove staged CI output dir")
     stage_cmd.set_defaults(func=_cmd_stage_iscc_dummy)
+
+    tag_cmd = subparsers.add_parser(
+        "verify-remote-tag",
+        help="Fail closed if remote release tag exists and resolves to a different commit",
+    )
+    tag_cmd.add_argument("--tag", required=True, help="Release tag name (e.g. v0.13.6)")
+    tag_cmd.add_argument("--commit-sha", required=True, help="Expected target commit SHA")
+    tag_cmd.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
+    tag_cmd.set_defaults(func=_cmd_verify_remote_tag)
 
     smoke_cmd = subparsers.add_parser(
         "verify-and-smoke",

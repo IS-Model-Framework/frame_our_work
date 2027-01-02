@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -60,12 +61,18 @@ def test_ci_workflow_contract_and_hardening() -> None:
     assert node_step["with"]["node-version"] == "22"
 
     assert "git diff --check" in raw
+    assert "git -c core.quotePath=false diff --name-only" in raw
+    assert "Test-Path -LiteralPath $_" in raw
     assert "ruff check" in raw
     assert "node --check" in raw
     assert "python -m pytest" in raw
     assert "tzdata" in raw
     assert "packaging/windows/setup.iss" in raw
     assert "stage-iscc-dummy" in raw
+
+    ruff_step = next(s for s in ci_job["steps"] if s["name"] == "Lint changed Python files with ruff")
+    assert ruff_step["run"].count("git -c core.quotePath=false diff --name-only") == 3
+    assert "git diff --name-only" not in ruff_step["run"]
 
 
 def test_release_workflow_contract_and_hardening() -> None:
@@ -90,14 +97,20 @@ def test_release_workflow_contract_and_hardening() -> None:
     assert "actions/setup-python@v5" in uses
     assert "actions/upload-artifact@v4" in uses
 
-    # Fail-closed main ancestry check, Pillow/tzdata dependencies, clean build, smoke, and conditional publish.
+    # Fail-closed main ancestry check, remote tag integrity guard, Pillow/tzdata deps, build, smoke, publish.
     assert "git fetch --no-tags origin main" in raw
     assert "git merge-base --is-ancestor HEAD origin/main" in raw
+    assert "scripts/windows_release_smoke.py verify-remote-tag" in raw
     assert 'pip install -e ".[packaging]" pillow tzdata' in raw
     assert "python packaging/windows/build.py" in raw
     assert "scripts/windows_release_smoke.py verify-and-smoke" in raw
     assert "should_publish == 'true'" in raw
     assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in raw
+
+    publish_step = next(s for s in job["steps"] if s["name"] == "Publish or update GitHub Release")
+    assert publish_step["run"].index("verify-remote-tag") < publish_step["run"].index(
+        "gh release view"
+    )
 
 
 def test_read_app_version_and_validate_release_tag() -> None:
@@ -302,3 +315,188 @@ def test_run_clean_room_smoke_and_manifest_schema(tmp_path: Path) -> None:
     assert "`pending`" in notes
     assert installer.name in notes
     assert "headless-only" in notes
+
+
+def test_parse_and_verify_remote_tag_handles_missing_lightweight_and_annotated_tags(
+    tmp_path: Path,
+) -> None:
+    commit_a = "1" * 40
+    commit_b = "2" * 40
+    tag_obj = "9" * 40
+
+    assert smoke.parse_ls_remote_tag_commit("", "v0.13.6") is None
+    assert (
+        smoke.parse_ls_remote_tag_commit(f"{commit_a}\trefs/tags/v0.13.6\n", "v0.13.6")
+        == commit_a
+    )
+    annotated_out = (
+        f"{tag_obj}\trefs/tags/v0.13.6\n"
+        f"{commit_a}\trefs/tags/v0.13.6^{{}}\n"
+    )
+    assert smoke.parse_ls_remote_tag_commit(annotated_out, "v0.13.6") == commit_a
+
+    # Missing remote tag -> allowed (fresh release)
+    missing = smoke.verify_remote_tag_matches_commit(
+        "v0.13.6",
+        commit_a,
+        runner=lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
+    assert missing["exists"] is False
+
+    # Annotated tag resolving to same commit -> allowed (e.g. tag exists before Release creation)
+    matched = smoke.verify_remote_tag_matches_commit(
+        "v0.13.6",
+        commit_a,
+        runner=lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, stdout=annotated_out, stderr=""
+        ),
+    )
+    assert matched["exists"] is True
+    assert matched["resolvedCommit"] == commit_a
+
+    # Annotated tag resolving to different commit -> fail closed
+    with pytest.raises(ValueError, match="does not match HEAD"):
+        smoke.verify_remote_tag_matches_commit(
+            "v0.13.6",
+            commit_b,
+            runner=lambda cmd, **_kw: subprocess.CompletedProcess(
+                cmd, 0, stdout=annotated_out, stderr=""
+            ),
+        )
+
+    # Real git bare remote verification for both lightweight and annotated tags
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    subprocess.run(["git", "init", str(work)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.test"], cwd=work, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=work, check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=work, check=True)
+
+    (work / "a.txt").write_text("first\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "first"], cwd=work, check=True, capture_output=True)
+    sha_first = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    subprocess.run(["git", "tag", "v0.1.0"], cwd=work, check=True)
+    subprocess.run(
+        ["git", "tag", "-a", "v0.1.1", "-m", "annotated release"], cwd=work, check=True
+    )
+    subprocess.run(["git", "push", "origin", "v0.1.0", "v0.1.1"], cwd=work, check=True)
+
+    (work / "b.txt").write_text("second\n", encoding="utf-8")
+    subprocess.run(["git", "add", "b.txt"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "second"], cwd=work, check=True, capture_output=True)
+    sha_second = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    assert (
+        smoke.verify_remote_tag_matches_commit("v0.1.0", sha_first, repo_root=work)[
+            "resolvedCommit"
+        ]
+        == sha_first
+    )
+    assert (
+        smoke.verify_remote_tag_matches_commit("v0.1.1", sha_first, repo_root=work)[
+            "resolvedCommit"
+        ]
+        == sha_first
+    )
+    with pytest.raises(ValueError, match="does not match HEAD"):
+        smoke.verify_remote_tag_matches_commit("v0.1.0", sha_second, repo_root=work)
+    with pytest.raises(ValueError, match="does not match HEAD"):
+        smoke.verify_remote_tag_matches_commit("v0.1.1", sha_second, repo_root=work)
+
+
+def test_changed_non_ascii_python_file_is_not_dropped_by_git_diff_and_ruff(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=repo, check=True)
+    # Explicitly mirror Git's default core.quotePath=true to confirm -c core.quotePath=false overrides it.
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=repo, check=True)
+
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    cn_file = repo / "fow" / "数据处理.py"
+    cn_file.parent.mkdir(parents=True, exist_ok=True)
+    cn_file.write_text("import os\n", encoding="utf-8")
+    subprocess.run(["git", "add", str(cn_file.relative_to(repo))], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add cn py"], cwd=repo, check=True, capture_output=True)
+
+    diff = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "--diff-filter=ACMR",
+            "HEAD~1...HEAD",
+            "--",
+            "*.py",
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+    assert changed == ["fow/数据处理.py"]
+    assert (repo / changed[0]).is_file()
+
+    lint = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", *changed],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert lint.returncode == 1
+    assert "F401" in lint.stdout
+
+
+def test_stage_iscc_dummy_protects_real_build_outputs_and_requires_marker_for_cleanup(
+    tmp_path: Path,
+) -> None:
+    version_file = tmp_path / "fow" / "version.py"
+    version_file.parent.mkdir(parents=True, exist_ok=True)
+    version_file.write_text('APP_VERSION = "0.13.6"\n', encoding="utf-8")
+
+    dist_dir = tmp_path / "packaging" / "dist" / "windows" / "0.13.6"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    real_exe = dist_dir / "frame-our-work.exe"
+    real_installer = dist_dir / "Frame-Our-Work-0.13.6-Setup.exe"
+    real_exe.write_bytes(b"REAL-PYINSTALLER-EXE")
+    real_installer.write_bytes(b"REAL-SETUP-EXE")
+
+    # Must refuse to overwrite pre-existing real build artifacts.
+    with pytest.raises(RuntimeError, match="without marker"):
+        smoke.stage_iscc_dummy(tmp_path, cleanup=False)
+    assert real_exe.read_bytes() == b"REAL-PYINSTALLER-EXE"
+    assert real_installer.read_bytes() == b"REAL-SETUP-EXE"
+
+    # Must refuse to delete a directory that lacks the dummy marker.
+    with pytest.raises(RuntimeError, match="missing dummy marker"):
+        smoke.stage_iscc_dummy(tmp_path, cleanup=True)
+    assert real_exe.is_file()
+    assert real_installer.is_file()
+
+    # Once clean, staging creates the marker and dummy EXE, and cleanup removes it cleanly.
+    real_exe.unlink()
+    real_installer.unlink()
+    staged = smoke.stage_iscc_dummy(tmp_path, cleanup=False)
+    assert Path(staged["marker"]).is_file()
+    assert Path(staged["dummyExe"]).is_file()
+
+    cleaned = smoke.stage_iscc_dummy(tmp_path, cleanup=True)
+    assert cleaned["cleaned"] is True
+    assert not dist_dir.exists()
