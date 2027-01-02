@@ -616,7 +616,38 @@ def test_smoke_terminates_full_process_tree_and_waits_for_exe_release_before_uni
     assert "terminate" not in events
     assert "kill" not in events
 
-    # Fallback to proc.kill() when taskkill fails or raises OSError.
+    # 0. Already-exited process (poll() is not None) must NEVER invoke taskkill or kill.
+    events.clear()
+    proc_exited = _SlowChildProc(taskkill_terminates=False)
+    proc_exited._code = 0
+
+    def forbid_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise AssertionError(f"runner must not be called for exited PID: {cmd}")
+
+    smoke._terminate_process_tree(proc_exited, runner=forbid_runner, is_windows=True)
+    assert events == []
+
+    # Fallback to proc.kill() when taskkill fails (non-zero exit), times out, or raises OSError.
+    events.clear()
+    proc_nonzero = _SlowChildProc(taskkill_terminates=False)
+
+    def fake_taskkill_nonzero(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        events.append("taskkill-nonzero")
+        return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="not found")
+
+    smoke._terminate_process_tree(proc_nonzero, runner=fake_taskkill_nonzero, is_windows=True)
+    assert events[:2] == ["taskkill-nonzero", "kill"]
+
+    events.clear()
+    proc_timeout = _SlowChildProc(taskkill_terminates=False)
+
+    def fake_taskkill_timeout(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        events.append("taskkill-timeout")
+        raise subprocess.TimeoutExpired(cmd, 30)
+
+    smoke._terminate_process_tree(proc_timeout, runner=fake_taskkill_timeout, is_windows=True)
+    assert events[:2] == ["taskkill-timeout", "kill"]
+
     events.clear()
     proc_fallback = _SlowChildProc(taskkill_terminates=False)
 
@@ -629,7 +660,7 @@ def test_smoke_terminates_full_process_tree_and_waits_for_exe_release_before_uni
 
     # 2. End-to-end smoke orchestration check: taskkill /F /T /PID AND executable-release wait
     #    both complete strictly BEFORE unins000.exe is invoked.
-    version = "0.13.8"
+    version = "0.13.9"
     exe = tmp_path / "frame-our-work.exe"
     exe.write_bytes(b"MZ-fake-exe-content")
     installer = tmp_path / f"Frame-Our-Work-{version}-Setup.exe"
@@ -724,3 +755,37 @@ def test_smoke_terminates_full_process_tree_and_waits_for_exe_release_before_uni
     if smoke.os.name == "nt":
         assert "taskkill /F /T /PID 62626" in timeline
         assert timeline.index("taskkill /F /T /PID 62626") < timeline.index("exe-released")
+
+    # 3. Fail closed when executable remains locked past timeout: NEVER invoke unins000.exe.
+    locked_timeline: list[str] = []
+
+    def locked_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "taskkill":
+            locked_timeline.append("taskkill")
+        elif cmd[0] == str(installer):
+            locked_timeline.append("install")
+            dir_arg = next(part for part in cmd if part.startswith("/DIR="))
+            install_dir = Path(dir_arg.split("=", 1)[1])
+            install_dir.mkdir(parents=True, exist_ok=True)
+            (install_dir / "frame-our-work.exe").write_bytes(exe.read_bytes())
+            (install_dir / "unins000.exe").write_bytes(b"fake-uninstaller")
+        elif Path(cmd[0]).name == "unins000.exe":
+            locked_timeline.append("uninstall")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def always_locked_probe(_path: Path) -> None:
+        raise PermissionError("still locked")
+
+    with pytest.raises(RuntimeError, match="remained locked"):
+        smoke.run_clean_room_smoke(
+            installer,
+            exe,
+            app_update,
+            expected_version=version,
+            runner=locked_runner,
+            popen=_SmokeProc,
+            http_get=fake_http_get,
+            executable_release_timeout_seconds=0.05,
+            write_probe=always_locked_probe,
+        )
+    assert "uninstall" not in locked_timeline

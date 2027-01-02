@@ -254,20 +254,32 @@ def _terminate_process_tree(
     is_windows: bool | None = None,
 ) -> None:
     """Terminate the full process tree (including PyInstaller --onefile children)."""
+    # Never invoke taskkill on an already-exited PID (while proc is alive and its OS
+    # handle is open, Windows guarantees the PID cannot be recycled).
+    if proc.poll() is not None:
+        return
+
     windows = (os.name == "nt") if is_windows is None else is_windows
     if windows:
         # Run taskkill /F /T FIRST while the parent PID is still alive so Windows
         # tears down both the PyInstaller bootloader parent and its child worker.
+        taskkill_ok = False
         try:
-            runner(
+            completed = runner(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 text=True,
                 timeout=30,
                 check=False,
             )
+            taskkill_ok = completed.returncode == 0
         except (OSError, subprocess.SubprocessError):
-            pass
+            taskkill_ok = False
+        if taskkill_ok and proc.poll() is None:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
     elif proc.poll() is None:
         try:
             proc.terminate()
