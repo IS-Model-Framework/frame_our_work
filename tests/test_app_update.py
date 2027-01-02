@@ -23,7 +23,7 @@ def test_create_form_uses_one_local_repository_and_branch_source():
     assert 'adapt ? `<label>基准分支' in source
     assert 'Packed16 固定使用已验证的 perf/flex 基线' in source
     assert 'label>分支<input name="branch" list="local-branches-' in source
-    assert 'const branchOptions = branches.length' in source
+    assert 'function renderLocalBranches(repoInfo' in source
     app = (Path(__file__).parents[1] / "fow/web/app.js").read_text(encoding="utf-8")
     assert "window.confirm" in app
 
