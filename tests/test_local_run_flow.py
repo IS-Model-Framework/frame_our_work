@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sqlite3
 import subprocess
 import threading
+import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -348,7 +350,28 @@ def test_local_run_cc_switch_live_smoke(tmp_path):
         pytest.fail("No usable CC Switch Codex source with configured credentials was found")
 
     source_id, source = configured
-    model = source["models"][0]
+    db_path = registry.home / ".cc-switch" / "cc-switch.db"
+    db = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    try:
+        row = db.execute(
+            "SELECT settings_config FROM providers WHERE id = ?",
+            (source_id.removeprefix("cc:"),),
+        ).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        registry.close()
+        pytest.fail("CC Switch source disappeared before reading its configured model")
+    try:
+        settings = json.loads(row[0])
+        configured_model = tomllib.loads(settings["config"]).get("model")
+    except (KeyError, TypeError, ValueError, tomllib.TOMLDecodeError):
+        registry.close()
+        pytest.fail("CC Switch source has no readable configured model")
+    model = next((candidate for candidate in source["models"] if candidate == configured_model), None)
+    if model is None:
+        registry.close()
+        pytest.fail("Configured CC Switch model is missing from the provider catalog")
     nonce = "F25_LIVE_" + secrets.token_hex(10).upper()
     invalid_key = "F25_INVALID_CREDENTIAL_" + secrets.token_hex(10).upper()
     store = FowStore(tmp_path / "cc-switch-live.db")
@@ -357,7 +380,9 @@ def test_local_run_cc_switch_live_smoke(tmp_path):
     api.executor.interval = 0
 
     def assert_not_leaked(payload, secret):
-        assert not (isinstance(secret, str) and secret and secret in payload), "credential leaked"
+        blob = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        leaked = isinstance(secret, str) and bool(secret) and secret in blob
+        assert not leaked, "credential leaked"
 
     def start_run(agent, objective, criteria):
         st, draft = api.dispatch(
@@ -403,7 +428,11 @@ def test_local_run_cc_switch_live_smoke(tmp_path):
         assert len(outputs) == 1
         assert calls[0]["status"] == "ok"
         assert outputs[0]["output"].strip() == nonce
-        assert calls[0]["executionId"] == outputs[0]["executionId"]
+        call_execution_id = calls[0].get("executionId")
+        output_execution_id = outputs[0].get("executionId")
+        assert isinstance(call_execution_id, str) and call_execution_id
+        assert isinstance(output_execution_id, str) and output_execution_id
+        assert call_execution_id == output_execution_id
 
         st, result = api.dispatch("GET", f"/api/v2/works/{wid}/result", None)
         assert st == 200
@@ -415,8 +444,8 @@ def test_local_run_cc_switch_live_smoke(tmp_path):
         assert st == 200
         call_event = next(event for event in page["events"] if event["type"] == "agent_progress")
         output_event = next(event for event in page["events"] if event["type"] == "agent_output")
-        assert call_event["payload"]["executionId"] == outputs[0]["executionId"]
-        assert output_event["payload"]["executionId"] == outputs[0]["executionId"]
+        assert call_event["payload"]["executionId"] == output_execution_id
+        assert output_event["payload"]["executionId"] == output_execution_id
         st, artifact = api.dispatch(
             "GET", f"/api/v2/runs/{wid}/artifacts/agent-output-md", None
         )
