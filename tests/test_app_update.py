@@ -38,9 +38,9 @@ def test_update_status_reports_new_manifest(monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.9",
-                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
-                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "version": "0.13.10",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.10-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.10-Setup.exe",
                 "sha256": "a" * 64,
                 "sizeBytes": 1234,
                 "releaseNotes": "改进更新流程。",
@@ -51,7 +51,7 @@ def test_update_status_reports_new_manifest(monkeypatch):
     result = update_status()
 
     assert result["available"] is True
-    assert result["currentVersion"] == APP_VERSION == "0.13.8"
+    assert result["currentVersion"] == APP_VERSION == "0.13.9"
     assert result["sizeBytes"] == 1234
     assert result["installerUrl"].endswith("Setup.exe")
 
@@ -190,7 +190,7 @@ def test_update_status_reports_invalid_manifest_without_raising(monkeypatch):
 
 def test_manifest_rejects_non_https_installer_unless_local_override(monkeypatch):
     manifest = {
-        "version": "0.13.9",
+        "version": "0.13.10",
         "installerUrl": "http://downloads.example.test/app.exe",
         "sha256": "a" * 64,
         "sizeBytes": 10,
@@ -289,7 +289,7 @@ def test_installer_redirect_downgrade_is_rejected(monkeypatch, tmp_path):
                     302,
                     "Found",
                     {},
-                    "http://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
+                    "http://downloads.example.test/Frame-Our-Work-0.13.10-Setup.exe",
                 )
 
         return RedirectingOpener()
@@ -299,9 +299,9 @@ def test_installer_redirect_downgrade_is_rejected(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="https"):
         update.install_windows_update(
             {
-                "version": "0.13.9",
-                "installerUrl": "http://localhost:4174/Frame-Our-Work-0.13.9-Setup.exe",
-                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "version": "0.13.10",
+                "installerUrl": "http://localhost:4174/Frame-Our-Work-0.13.10-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.10-Setup.exe",
                 "sha256": "a" * 64,
                 "sizeBytes": 10,
             }
@@ -367,7 +367,7 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.9",
+                "version": "0.13.10",
                 "installerUrl": "https://example.test/app.exe",
                 "sha256": "b" * 64,
                 "sizeBytes": 10,
@@ -393,9 +393,9 @@ def test_update_banner_renders_and_dismisses_in_a_real_browser(tmp_path, monkeyp
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.9",
-                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
-                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "version": "0.13.10",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.10-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.10-Setup.exe",
                 "sha256": "a" * 64,
                 "sizeBytes": 1234,
             }
@@ -422,12 +422,12 @@ def test_update_banner_renders_and_dismisses_in_a_real_browser(tmp_path, monkeyp
                 page.goto(f"http://127.0.0.1:{server.server_port}/")
                 banner = page.locator("aside.app-update-banner[role=status]")
                 banner.wait_for()
-                assert "Frame Our Work v0.13.9" in banner.inner_text()
+                assert "Frame Our Work v0.13.10" in banner.inner_text()
                 assert banner.get_by_role("button", name="更新", exact=True).is_visible()
 
                 banner.get_by_role("button", name="关闭更新提示").click()
                 assert page.locator("aside.app-update-banner").count() == 0
-                assert page.evaluate("localStorage.getItem('fow.updateDismissedVersion')") == "0.13.9"
+                assert page.evaluate("localStorage.getItem('fow.updateDismissedVersion')") == "0.13.10"
             finally:
                 browser.close()
             assert not page_errors, page_errors
