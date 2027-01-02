@@ -382,7 +382,8 @@ def test_local_run_cc_switch_live_smoke(tmp_path):
     def assert_not_leaked(payload, secret):
         blob = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
         leaked = isinstance(secret, str) and bool(secret) and secret in blob
-        assert not leaked, "credential leaked"
+        if leaked:
+            pytest.fail("credential leaked", pytrace=False)
 
     def start_run(agent, objective, criteria):
         st, draft = api.dispatch(
