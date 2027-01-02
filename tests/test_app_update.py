@@ -12,9 +12,11 @@ from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
+from web_test_support import wait_for_local_server
 
 from fow import FowStore, update
-from fow.api.http import FowApi
+from fow.api.http import FowApi, serve
+from fow.client_config import UPDATE_MANIFEST_URLS_ENV
 from fow.update import APP_VERSION, update_status
 from fow.version import APP_VERSION as CANONICAL_APP_VERSION
 
@@ -229,6 +231,23 @@ def test_manifest_urls_try_team_mirror_before_official_fallback(monkeypatch):
     ]
 
 
+def test_manifest_urls_skip_non_https_mirrors(monkeypatch):
+    monkeypatch.setenv(
+        UPDATE_MANIFEST_URLS_ENV,
+        "http://mirror.example.test/app-update.json, file:///tmp/app-update.json",
+    )
+    monkeypatch.delenv(update.ALLOW_INSECURE_UPDATE_ENV, raising=False)
+
+    assert update._manifest_urls() == [update.DEFAULT_UPDATE_MANIFEST_URL]
+
+    monkeypatch.setenv(
+        UPDATE_MANIFEST_URLS_ENV,
+        "http://localhost:4174/app-update.json, http://mirror.example.test/app-update.json",
+    )
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    assert update._manifest_urls()[0] == "http://localhost:4174/app-update.json"
+
+
 def test_setup_environment_removes_pyinstaller_state_and_mei_path(monkeypatch):
     monkeypatch.setenv("_MEIPASS2", "C:\\Temp\\_MEI123")
     monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "C:\\Temp\\_MEI456")
@@ -244,15 +263,40 @@ def test_setup_environment_removes_pyinstaller_state_and_mei_path(monkeypatch):
     assert "C:\\Windows" in environment["PATH"]
 
 
-def test_startup_cleans_old_update_directories(tmp_path, monkeypatch):
-    stale = tmp_path / "fow-update-old"
-    stale.mkdir()
-    (stale / "payload.exe").write_bytes(b"stale")
+def test_startup_cleans_only_owned_expired_update_directories(tmp_path, monkeypatch):
+    stale = tmp_path / "fow-update-stale"
+    active = tmp_path / "fow-update-active"
+    fresh = tmp_path / "fow-update-fresh"
+    unmarked = tmp_path / "fow-update-unmarked"
+    wrong_app = tmp_path / "fow-update-other-app"
+    for candidate in (stale, active, fresh, unmarked, wrong_app):
+        candidate.mkdir()
+        (candidate / "payload.exe").write_bytes(b"payload")
+
+    old = 1000 - update._STALE_DOWNLOAD_SECONDS - 1
+    (stale / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 123, "timestamp": old}), encoding="utf-8"
+    )
+    (active / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 456, "timestamp": old}), encoding="utf-8"
+    )
+    (fresh / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 789, "timestamp": 1000}), encoding="utf-8"
+    )
+    (wrong_app / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": "other-app", "pid": 123, "timestamp": old}), encoding="utf-8"
+    )
     monkeypatch.setattr(update.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(update.time, "time", lambda: 1000)
+    monkeypatch.setattr(update, "_process_is_running", lambda pid: pid == 456)
 
     update._clean_stale_downloads()
 
     assert not stale.exists()
+    assert active.exists()
+    assert fresh.exists()
+    assert unmarked.exists()
+    assert wrong_app.exists()
 
 
 def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
@@ -278,6 +322,58 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
     assert status == 200
     assert result["available"] is True
     assert result["sizeBytes"] == 10
+
+
+def test_update_banner_renders_and_dismisses_in_a_real_browser(tmp_path, monkeypatch):
+    pw = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv(
+        "FOW_UPDATE_MANIFEST",
+        json.dumps(
+            {
+                "version": "0.13.9",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "sha256": "a" * 64,
+                "sizeBytes": 1234,
+            }
+        ),
+    )
+    store = FowStore(tmp_path / "update-ui.db")
+    server = serve(store, port=0, static_root=Path(__file__).parents[1] / "fow/web")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        wait_for_local_server(server, thread=thread, name="update banner UI server")
+        with pw.sync_playwright() as playwright:
+            channel = os.getenv("FOW_BROWSER_CHANNEL")
+            if not channel and not Path(playwright.chromium.executable_path).exists():
+                edge = Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+                if not edge.exists():
+                    pytest.skip("Install Playwright Chromium or set FOW_BROWSER_CHANNEL")
+                channel = "msedge"
+            browser = playwright.chromium.launch(channel=channel, headless=True)
+            page = browser.new_page(viewport={"width": 1380, "height": 900})
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            try:
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
+                banner = page.locator("aside.app-update-banner[role=status]")
+                banner.wait_for()
+                assert "Frame Our Work v0.13.9" in banner.inner_text()
+                assert banner.get_by_role("button", name="更新", exact=True).is_visible()
+
+                banner.get_by_role("button", name="关闭更新提示").click()
+                assert page.locator("aside.app-update-banner").count() == 0
+                assert page.evaluate("localStorage.getItem('fow.updateDismissedVersion')") == "0.13.9"
+            finally:
+                browser.close()
+            assert not page_errors, page_errors
+    finally:
+        server.shutdown()
+        thread.join(2)
+        server.server_close()
+        server.executor.close()
+        store.close()
 
 
 @pytest.fixture

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -27,6 +28,11 @@ DEFAULT_UPDATE_MANIFEST_URL = (
     "https://github.com/IS-Model-Framework/frame_our_work/releases/latest/download/app-update.json"
 )
 UPDATE_MANIFEST_PATHS = ("/app-update.json", "/downloads/app-update.json")
+_UPDATE_TEMP_PREFIX = "fow-update-"
+_UPDATE_OWNER_MARKER = ".fow-update-owner.json"
+_UPDATE_OWNER_APP = "frame-our-work"
+_STALE_DOWNLOAD_SECONDS = 24 * 60 * 60
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -64,7 +70,13 @@ def _manifest_urls(server_url: str | None = None) -> list[str]:
         origin = server_url.rstrip("/")
         urls.extend(f"{origin}{path}" for path in UPDATE_MANIFEST_PATHS)
     urls.append(DEFAULT_UPDATE_MANIFEST_URL)
-    return list(dict.fromkeys(urls))
+    validated = []
+    for url in dict.fromkeys(urls):
+        try:
+            validated.append(_validated_update_url(url, "manifest URL"))
+        except ValueError:
+            continue
+    return validated
 
 
 def _manifest_from_url(server_url: str | None = None) -> dict | None:
@@ -84,23 +96,28 @@ def _manifest_from_url(server_url: str | None = None) -> dict | None:
     return None
 
 
+def _validated_update_url(value: str, field: str) -> str:
+    parsed = urlsplit(str(value).strip())
+    insecure_local = (
+        parsed.scheme == "http"
+        and parsed.hostname in _LOOPBACK_HOSTS
+        and os.environ.get(ALLOW_INSECURE_UPDATE_ENV, "").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    if parsed.scheme != "https" and not insecure_local:
+        raise ValueError(f"update {field} must use https")
+    if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+        raise ValueError(f"update {field} must be an https URL")
+    return str(value).strip()
+
+
 def _validated_manifest(manifest: dict) -> dict:
     latest = str(manifest["version"])
     _version_key(latest)
     installer = str(manifest.get("installerUrl") or manifest.get("downloadUrl") or "").strip()
     if not installer:
         raise ValueError("update manifest is missing installerUrl")
-    parsed_installer = urlsplit(installer)
-    insecure_local = (
-        parsed_installer.scheme == "http"
-        and parsed_installer.hostname in {"localhost", "127.0.0.1", "::1"}
-        and os.environ.get(ALLOW_INSECURE_UPDATE_ENV, "").strip().lower()
-        in {"1", "true", "yes", "on"}
-    )
-    if parsed_installer.scheme != "https" and not insecure_local:
-        raise ValueError("update installerUrl must use https")
-    if parsed_installer.scheme not in {"https", "http"} or not parsed_installer.hostname:
-        raise ValueError("update installerUrl must be an https URL")
+    installer = _validated_update_url(installer, "installerUrl")
     expected = str(manifest.get("sha256") or "").lower()
     if not _SHA256.fullmatch(expected):
         raise ValueError("update manifest is missing a valid SHA-256")
@@ -151,14 +168,55 @@ def update_status(server_url: str | None = None) -> dict:
 
 def _clean_stale_downloads() -> None:
     temp_root = Path(tempfile.gettempdir())
-    for candidate in temp_root.glob("fow-update-*"):
+    now = time.time()
+    for candidate in temp_root.glob(f"{_UPDATE_TEMP_PREFIX}*"):
         if not candidate.is_dir():
+            continue
+        try:
+            marker = json.loads((candidate / _UPDATE_OWNER_MARKER).read_text(encoding="utf-8"))
+            pid = marker["pid"]
+            timestamp = marker["timestamp"]
+            if (
+                marker.get("app") != _UPDATE_OWNER_APP
+                or not isinstance(pid, int)
+                or isinstance(pid, bool)
+                or pid <= 0
+                or not isinstance(timestamp, (int, float))
+                or isinstance(timestamp, bool)
+                or now - timestamp < _STALE_DOWNLOAD_SECONDS
+                or _process_is_running(pid)
+            ):
+                continue
+        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
             continue
         try:
             shutil.rmtree(candidate)
         except OSError:
             # A concurrent installer may still hold a file open; leave it alone.
             continue
+
+
+def _process_is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _write_owner_marker(download_dir: Path) -> None:
+    marker = {
+        "app": _UPDATE_OWNER_APP,
+        "pid": os.getpid(),
+        "timestamp": time.time(),
+    }
+    (download_dir / _UPDATE_OWNER_MARKER).write_text(
+        json.dumps(marker, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
 
 
 def _setup_environment() -> dict[str, str]:
@@ -197,9 +255,10 @@ def install_windows_update(manifest: dict) -> dict:
         raise RuntimeError("Windows installer updates are only available on Windows")
     checked = _validated_manifest(manifest)
     _clean_stale_downloads()
-    download_dir = Path(tempfile.mkdtemp(prefix="fow-update-"))
+    download_dir = Path(tempfile.mkdtemp(prefix=_UPDATE_TEMP_PREFIX))
     target = download_dir / checked["assetName"]
     try:
+        _write_owner_marker(download_dir)
         request = Request(checked["installerUrl"], headers={"Accept": "application/octet-stream"})
         digest = hashlib.sha256()
         downloaded = 0
