@@ -284,6 +284,10 @@ def selected(c, key):
 def calls(w):
     if is_graph(w):
         return (snapshot(w) or {}).get("calls", [])
+    from . import local_run
+
+    if local_run.is_work(w):
+        return local_run.calls(w)
     c = w.get("contract")
     rows = []
     if not c or not c["budget"].get("graph", {}).get("stages"):
@@ -494,6 +498,10 @@ def review(store, w, key, providers):
 
 def artifact(w):
     """A bounded, machine-readable result; prompts and raw traces stay in the ledger."""
+    from . import local_run
+
+    if local_run.is_work(w):
+        return local_run.summary_artifact(w)
     c = w["contract"]
     result = dict(
         schema=c["budget"].get("graph", {}).get("artifact", "fow.summary.v1"),

@@ -1920,6 +1920,7 @@ class FowStore:
                     WorkStatus.ARCHIVED.value,
                     WorkStatus.EXPORTED.value,
                     WorkStatus.NO_WINNER.value,
+                    WorkStatus.CANCELLED.value,
                 }
             ],
             "recentWorks": works,

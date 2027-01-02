@@ -4,7 +4,7 @@ import json
 from dataclasses import replace
 from uuid import uuid4
 
-from . import regression, workflow
+from . import local_run, regression, workflow
 from .domain import canonical_json, digest_json, utc_now
 from .packed.campaign import PROFILE
 from .store import StoreError
@@ -71,6 +71,8 @@ def _local_graph():
 
 def template(profile, tests=(), choices=None, *, stage_versions=None, hot_load=None):
     """Build the selected workflow graph, applying only an active local version."""
+    if profile == local_run.PROFILE:
+        return local_run.graph()
     if profile == regression.FRAMEWORK:
         graph = workflow.graph(
             True,

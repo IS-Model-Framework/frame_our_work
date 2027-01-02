@@ -38,7 +38,7 @@ const latestAssets = () =>
 const kindNames = { memory: "Memory · 经验", skill: "Skills · 技能", node: "固化技能包 · Bot 绑定" };
 const kindIcons = { memory: "memory", skill: "markdown", node: "bot" };
 const business = (p) =>
-  p === PROTON ? PROTON_NAME : p === FLEX
+  p === LOCAL_RUN ? "本地仓库运行" : p === PROTON ? PROTON_NAME : p === FLEX
     ? "优化 PallasKernels"
     : p === ADAPT
       ? "开源框架适配"
@@ -66,20 +66,20 @@ function teamAssets(kind) {
     .join("")}`;
 }
 
-const isPast = (w) => ["archived", "exported"].includes(w.status);
+const isPast = (w) => ["archived", "exported", "cancelled"].includes(w.status);
 const groupOf = (w) =>
   w.teamRecord
     ? [FLEX, LLO, ADAPT].includes(w.teamRecord.profile)
       ? w.teamRecord.profile
       : "local"
-    : [FLEX, LLO, ADAPT, PROTON].includes(specOf(w)?.execution_profile_id)
+    : [LOCAL_RUN, FLEX, LLO, ADAPT, PROTON].includes(specOf(w)?.execution_profile_id)
       ? specOf(w).execution_profile_id
       : "local";
 const routeOf = (w, k) => specOf(w)?.budget?.models?.[k] || specOf(w)?.budget?.advisors?.[k];
 const isCodeOnlyStage = (s) => {
   if (!s) return true;
   if (s.execution_mode) return s.execution_mode === "code_only";
-  return !["initial", "feedback", "diagnose"].includes(s.id);
+  return !["initial", "feedback", "diagnose", "agent_exec"].includes(s.id);
 };
 
 const choiceOption = (value, label, active) =>
@@ -109,20 +109,25 @@ function taskNext(w) {
       queued: "同步作业结果",
       unknown: "按原作业名核对 ID",
     }[state];
+  if (w.status === "blocked") return "查看阻塞原因";
+  if (w.status === "paused") return "恢复或取消运行";
+  if (w.status === "cancelled") return "查看取消记录";
   return (
     {
       draft: "审阅并冻结合同",
-      contract_frozen: isLlo(w) ? "执行回归" : isFlex(w) ? "准备试验" : "检查基线",
-      verifying: isLlo(w) ? "独立复跑" : "复测候选",
-      waiting_approval: isFlex(w)
-        ? "确认写入实验分支"
-        : isLlo(w) || w.approvals.length
-          ? "确认归档"
-          : "确认结果",
+      contract_frozen: isLocalRun(w) ? "开始本地运行" : isLlo(w) ? "执行回归" : isFlex(w) ? "准备试验" : "检查基线",
+      verifying: isLocalRun(w) ? "核对验收标准" : isLlo(w) ? "独立复跑" : "复测候选",
+      waiting_approval: isLocalRun(w)
+        ? "确认结果并归档"
+        : isFlex(w)
+          ? "确认写入实验分支"
+          : isLlo(w) || w.approvals.length
+            ? "确认归档"
+            : "确认结果",
       no_winner: "检查未达标原因",
       exported: "查看实验分支",
       archived: "查看归档证据",
-      baseline_ready: "开始搜索",
+      baseline_ready: isLocalRun(w) ? "执行真实 Agent" : "开始搜索",
       searching: "继续试验",
     }[w.status] || "查看记录"
   );
@@ -170,7 +175,9 @@ function taskGroup(p, all) {
                 load = c?.workload || {},
                 r = lastCheck(w),
                 a = ev(w, "dispatch").at(-1);
-              const info = p === PROTON ? `CPU · ${load.total} 例` : isLlo(w)
+              const info = p === LOCAL_RUN
+                ? (blockedOf(w)?.reason || load.agent?.label || load.workflow?.name || "本地运行")
+                : p === PROTON ? `CPU · ${load.total} 例` : isLlo(w)
                 ? r
                   ? `${r.success} / ${r.total} 通过`
                   : `${c?.workload?.tests?.length || 0} 个模块`
@@ -183,13 +190,15 @@ function taskGroup(p, all) {
                         ? `候选 ${a.request.heads.candidate} 头`
                         : targetLine(c)
                   : `${w.trials.length} / ${w.max_trials} 次`;
-              const repo = p === PROTON ? "ProtonSamples" : p === FLEX ? "PallasKernels" : isLlo(w) ? "LLOScope" : "本地实验";
-              const branch = [
-                load.baseBranch || (p === FLEX ? "perf/flex" : c?.base_revision?.slice(0, 9)),
-                load.branch,
-              ]
-                .filter(Boolean)
-                .join(" → ");
+              const repo = p === LOCAL_RUN ? (load.repoName || "本地仓库") : p === PROTON ? "ProtonSamples" : p === FLEX ? "PallasKernels" : isLlo(w) ? "LLOScope" : "本地实验";
+              const branch = p === LOCAL_RUN
+                ? [load.branch, c?.base_revision?.slice(0, 8)].filter(Boolean).join(" @ ")
+                : [
+                    load.baseBranch || (p === FLEX ? "perf/flex" : c?.base_revision?.slice(0, 9)),
+                    load.branch,
+                  ]
+                    .filter(Boolean)
+                    .join(" → ");
               const summary = graphSummary(w),
                 done = summary.filter((stage) => stage.state === "done").length;
               const preview = summary.length
@@ -253,7 +262,7 @@ function runList() {
         .includes((ui.query || "").trim().toLowerCase())
     );
   });
-  return `${[FLEX, LLO, ADAPT, PROTON, "local"].map((p) => taskGroup(p, all)).join("") || `<p class="empty">${ui.attentionOnly ? "当前筛选下没有需关注的任务，运行面保持清晰。" : "没有匹配的任务。请调整搜索词或筛选条件。"}</p>`}`;
+  return `${[LOCAL_RUN, FLEX, LLO, ADAPT, PROTON, "local"].map((p) => taskGroup(p, all)).join("") || `<p class="empty">${ui.attentionOnly ? "当前筛选下没有需关注的任务，运行面保持清晰。" : "没有匹配的任务。请调整搜索词或筛选条件。"}</p>`}`;
 }
 
 function home() {
@@ -342,7 +351,8 @@ function createForm() {
     preset = ui.nextTemplate,
     d = editing?.draft.spec || (preset ? { ...preset.preset, profile: preset.profile } : null),
     source = byId(ui.parent || d?.parentWorkId),
-    pick = d?.profile || (source ? CPU : ui.nextProfile || FLEX),
+    defaultProfile = ui.flex?.supported ? FLEX : LOCAL_RUN,
+    pick = d?.profile || (source ? CPU : ui.nextProfile || defaultProfile),
     inheritedRoute = d?.models?.defaultRoute || null,
     seed =
       preset?.graph.stages.find((s) => s.attachedNode)?.attachedNode ||
@@ -350,7 +360,7 @@ function createForm() {
   ui.nextNode = ui.nextProfile = null;
   content.innerHTML = `<section class="page editor">
     <div class="heading">
-      <div><h1>${editing ? "编辑合同" : "新建任务"}</h1><p class="sub">先在合同草稿中冻结目标、工作负载与预算，确认后才进入执行。</p></div>
+      <div><h1>${editing ? "编辑合同" : "新建任务"}</h1><p class="sub">先在合同草稿中冻结本地仓库、分支、真实 Agent、工作流与验收标准，确认后才进入执行。</p></div>
     </div>
     <div class="create-flow" aria-label="新建任务流程"><span class="active">1 填写合同</span><span>2 审阅 Bot 拓扑</span><span>3 冻结后运行</span><small>保存草稿不会开始执行</small></div>
     <div class="form-layout">
@@ -358,10 +368,10 @@ function createForm() {
         ${
           editing || source
             ? `<input type="hidden" name="profile" value="${esc(pick)}"><h2 style="margin-bottom:14px;display:flex;align-items:center;gap:8px">${profileIcon(pick)}${business(pick)}</h2>`
-            : `<fieldset><legend>Bot 编排模板</legend><div class="choice templates">${[FLEX, LLO, ADAPT]
+            : `<fieldset><legend>Bot 编排模板</legend><div class="choice templates">${[LOCAL_RUN, FLEX, LLO, ADAPT]
                 .map(
                   (p) =>
-                    `<label><input type="radio" name="profile" value="${p}" ${p === pick ? "checked" : ""}><b>${profileIcon(p)}${business(p)}</b><small>${p === FLEX ? "Packed16 · TPU v6e" : p === ADAPT ? "JAX · 接口兼容验收" : "Git 快照 · 离线断言"}</small></label>`,
+                    `<label><input type="radio" name="profile" value="${p}" ${p === pick ? "checked" : ""}><b>${profileIcon(p)}${business(p)}</b><small>${p === LOCAL_RUN ? "本地仓库 · 分支 · 真实 Agent" : p === FLEX ? "Packed16 · TPU v6e" : p === ADAPT ? "JAX · 接口兼容验收" : "Git 快照 · 离线断言"}</small></label>`,
                 )
                 .join("")}</div></fieldset>`
         }
@@ -379,7 +389,7 @@ function createForm() {
         <div class="plan-contract-box">
           <div class="spread"><strong>${icon("json")} 合同预览</strong><small id="preview-state" role="status">等待填写</small><small id="digest"></small></div>
           <pre id="preview" tabindex="0"></pre>
-          <small>保存后先审阅 Bot 拓扑，在右侧为 Agent 驱动的 Bot 配置模型与技能。冻结前不执行。</small>
+          <small>保存后先审阅合同与 Run 元信息，确认并冻结后才进入执行。</small>
         </div>
       </section>
     </div>
@@ -399,7 +409,7 @@ function createForm() {
   function renderPlanStages(p) {
     const g = form.preset?.graph || ui.templates?.graphs?.[p];
     const list = g?.stages || [];
-    $("#plan-stage-count").textContent = `${list.length} 个 Bot · v${g?.version || 1}`;
+    $("#plan-stage-count").textContent = `${list.length} 个阶段 · v${g?.version || 1}`;
     $("#plan-stages").innerHTML = list
       .map(
         (s, idx) =>
@@ -408,28 +418,221 @@ function createForm() {
       .join("");
   }
 
+  function renderLocalBranches(repoInfo, selectedBranch = "") {
+    const branchSel = form.elements.branch;
+    const statusEl = $("#local-repo-status");
+    if (!branchSel) return;
+    if (!repoInfo || !repoInfo.valid) {
+      branchSel.innerHTML = '<option value="">请先选择有效的本地 Git 仓库</option>';
+      branchSel.disabled = true;
+      if (statusEl) {
+        statusEl.className = "repo-inspect-status is-err";
+        statusEl.textContent = repoInfo?.error || "尚未检测到有效的本地 Git 仓库。";
+      }
+      return;
+    }
+    const entries = Object.entries(repoInfo.branches || {});
+    const chosen = entries.some(([name]) => name === selectedBranch)
+      ? selectedBranch
+      : entries.some(([name]) => name === repoInfo.currentBranch)
+        ? repoInfo.currentBranch
+        : entries[0]?.[0] || "";
+    branchSel.innerHTML = entries
+      .map(([name, sha]) => choiceOption(name, `${name} · ${sha.slice(0, 8)}`, chosen))
+      .join("");
+    branchSel.disabled = !entries.length;
+    if (statusEl) {
+      statusEl.className = "repo-inspect-status is-ok";
+      statusEl.textContent = `已识别 Git 仓库 ${repoInfo.name} · ${entries.length} 个本地分支${repoInfo.dirty ? ` · 工作区有 ${repoInfo.changedFiles} 项未提交改动` : " · 工作区干净"}`;
+    }
+  }
+
+  function renderLocalAgentModelFields(selectedAgent = null) {
+    const provSel = form.elements.agentProvider;
+    const modelSel = form.elements.agentModel;
+    const effortSel = form.elements.agentEffort;
+    const hintEl = $("#local-agent-hint");
+    if (!provSel || !modelSel || !effortSel) return;
+    const pid = provSel.value;
+    const p = (ui.providers || []).find((item) => item.id === pid) || null;
+    const models = p?.models || [];
+    if (models.length) {
+      const pickedModel = models.includes(selectedAgent?.model) ? selectedAgent.model : models[0];
+      modelSel.disabled = false;
+      modelSel.innerHTML = models.map((m) => choiceOption(m, m, pickedModel)).join("");
+      const syncEffort = () => {
+        const efforts = effortValues(p, modelSel.value);
+        effortSel.innerHTML = efforts.length
+          ? effortOptions(p, modelSel.value)
+          : '<option value="">当前模型未声明思考强度</option>';
+        effortSel.disabled = !efforts.length;
+        if (selectedAgent?.effort && efforts.includes(selectedAgent.effort)) {
+          effortSel.value = selectedAgent.effort;
+        }
+      };
+      syncEffort();
+      modelSel.onchange = () => {
+        syncEffort();
+        schedule(false);
+      };
+      if (hintEl) {
+        hintEl.textContent = `已选择本机来源「${p.label}」(${p.wire})。合同仅保存来源引用与模型名，不保存密钥。`;
+      }
+    } else {
+      modelSel.disabled = true;
+      modelSel.innerHTML = '<option value="">无可用模型（启动时将报告阻塞原因）</option>';
+      effortSel.disabled = true;
+      effortSel.innerHTML = '<option value="">当前模型未声明思考强度</option>';
+      if (hintEl) {
+        hintEl.textContent = p?.reason
+          ? `该来源当前不可用：${p.reason}。可先添加自定义来源，或创建后在启动预检查看阻塞原因。`
+          : "未检测到已配置模型的真实 Agent。可点击「添加自定义来源」配置，或创建后在启动预检查看具体阻塞原因。";
+      }
+    }
+  }
+
+  async function inspectLocalRepoPath(rawPath, preferredBranch = "") {
+    const query = rawPath ? `?path=${encodeURIComponent(rawPath)}` : "";
+    const res = await api(`/local/repositories${query}`);
+    if (!form.isConnected) return;
+    ui.localRepos = {
+      ...(ui.localRepos || {}),
+      repositories: res.repositories || ui.localRepos?.repositories || [],
+      workflows: res.workflows || ui.localRepos?.workflows || [],
+    };
+    const info = res.inspected || res.repositories?.[0] || { valid: false, error: "未检测到本地仓库" };
+    ui.inspectedRepo = info;
+    if (info.valid && form.elements.repo) {
+      form.elements.repo.value = info.path;
+    }
+    renderLocalBranches(info, preferredBranch);
+    schedule(true);
+  }
+  form.inspectLocalRepo = () => inspectLocalRepoPath(form.elements.repo?.value?.trim() || "");
+
   function update() {
     const p = form.elements.profile.value,
+      localRun = p === LOCAL_RUN,
       adapt = p === ADAPT,
       llo = p === LLO || adapt,
       flex = p === FLEX,
       desc = llo ? ui.templates.regression : ui.flex;
     renderPlanStages(p);
-    const defaults = adapt
-      ? ["JAX · 接口兼容验收", "核对 HLO 打印、插件发现与调用关联，逐项比对断言并复跑。"]
-      : llo
-        ? ["LLOScope · 调用身份与回归判定", "检查真实样例、跨版本证据与 CLI 断言。复跑不得漏项。"]
-        : flex
-          ? [
-              "Flex Attention · Packed16 头分组优化",
-              "固定 BF16、512 分块与输入，降低 16 组 TPU 主核 P50 总和，保持 O 与 LSE 精度。",
-            ]
-          : ["Attention + 输出投影联合优化", "固定上阶段配置，降低输出投影总延迟。"];
+    const defaults = localRun
+      ? [
+          "本地仓库参考运行",
+          "按合同约束核对目标本地分支，由真实 Agent 输出可执行方案与验收对照清单。",
+        ]
+      : adapt
+        ? ["JAX · 接口兼容验收", "核对 HLO 打印、插件发现与调用关联，逐项比对断言并复跑。"]
+        : llo
+          ? ["LLOScope · 调用身份与回归判定", "检查真实样例、跨版本证据与 CLI 断言。复跑不得漏项。"]
+          : flex
+            ? [
+                "Flex Attention · Packed16 头分组优化",
+                "固定 BF16、512 分块与输入，降低 16 组 TPU 主核 P50 总和，保持 O 与 LSE 精度。",
+              ]
+            : ["Attention + 输出投影联合优化", "固定上阶段配置，降低输出投影总延迟。"];
     for (const [i, k] of ["title", "objective"].entries()) {
       const el = form.elements[k];
       if (!el.value || el.value === el.dataset.auto) el.value = d?.[k] || defaults[i];
       el.dataset.auto = defaults[i];
     }
+
+    if (localRun) {
+      const discovered = ui.localRepos?.repositories || [];
+      const initialRepo =
+        (d?.repo && discovered.find((r) => r.path === d.repo)) ||
+        (ui.inspectedRepo?.valid ? ui.inspectedRepo : null) ||
+        discovered[0] ||
+        null;
+      const repoPathValue = d?.repo || initialRepo?.path || "";
+      const workflows = ui.localRepos?.workflows?.length
+        ? ui.localRepos.workflows
+        : [
+            { id: "local-agent-verify", name: "本地仓库执行与验收", stageCount: 5 },
+            { id: "local-repo-audit", name: "本地仓库只读诊断", stageCount: 4 },
+          ];
+      const chosenWorkflow = d?.workflow || workflows[0]?.id || "local-agent-verify";
+      const allProviders = ui.providers || [];
+      const defaultAgent =
+        d?.agent ||
+        allProviders.find((item) => item.models?.length) ||
+        allProviders[0] ||
+        { id: "unconfigured-agent", label: "未配置真实 Agent（启动预检将阻断）", models: [] };
+      const providerOptions = allProviders.length
+        ? allProviders
+            .map((item) =>
+              choiceOption(
+                item.id,
+                `${item.label}${item.models?.length ? ` · ${item.models.length} 个模型` : ` · 未就绪${item.reason ? " (" + item.reason + ")" : ""}`}`,
+                defaultAgent.id,
+              ),
+            )
+            .join("")
+        : choiceOption("unconfigured-agent", "未检测到已配置的真实 Agent（启动时将报告阻塞原因）", "unconfigured-agent");
+      const defaultCriteria =
+        d?.acceptanceCriteria ||
+        "1. 仓库路径与目标分支提交核对一致；\n2. 真实 Agent 输出结构化分析与执行建议；\n3. 产物含 summary.json、contract.json、run.log 与 agent-output.md，由人工确认验收。";
+
+      $("#repo-fields").innerHTML = `
+        ${
+          discovered.length
+            ? `<label>已发现的本地仓库<select name="repoPick">${discovered
+                .map((r) => choiceOption(r.path, `${r.name} (${r.currentBranch}) · ${r.path}`, repoPathValue))
+                .join("")}</select></label>`
+            : ""
+        }
+        <label>本地仓库路径
+          <div class="repo-inspect-row">
+            <input name="repo" value="${esc(repoPathValue)}" placeholder="输入本地 Git 仓库绝对路径" required>
+            <button type="button" data-action="inspect-local-repo">${icon("search")}检查仓库</button>
+          </div>
+          <div id="local-repo-status" class="repo-inspect-status" role="status"></div>
+        </label>
+        <label>分支<select name="branch" required></select></label>`;
+
+      $("#params").innerHTML = `
+        <label>工作流 (Workflow)<select name="workflow">${workflows
+          .map((wf) => choiceOption(wf.id, `${wf.name} · ${wf.stageCount} 阶段`, chosenWorkflow))
+          .join("")}</select></label>
+        <fieldset class="route-picker">
+          <legend>真实 Agent</legend>
+          <label>Agent / 本机来源<select name="agentProvider">${providerOptions}</select></label>
+          <label class="route-model">模型<select name="agentModel"></select></label>
+          <label>思考强度<select name="agentEffort"></select></label>
+          <div class="spread" style="grid-column:1/-1;margin-top:4px">
+            <small id="local-agent-hint" class="hint"></small>
+            <button type="button" class="plain" data-action="add-provider">${icon("plus")}添加本机 API 来源</button>
+          </div>
+        </fieldset>
+        <label>验收标准 (Acceptance Criteria)<textarea name="acceptanceCriteria" rows="3" maxlength="2000" required placeholder="写明通过条件、必须检查项和人工确认要求">${esc(defaultCriteria)}</textarea></label>`;
+
+      if (form.elements.repoPick) {
+        form.elements.repoPick.onchange = () => {
+          form.elements.repo.value = form.elements.repoPick.value;
+          inspectLocalRepoPath(form.elements.repo.value);
+        };
+      }
+      if (form.elements.repo) {
+        form.elements.repo.onchange = () => {
+          inspectLocalRepoPath(form.elements.repo.value.trim());
+        };
+      }
+      form.elements.agentProvider.onchange = () => {
+        renderLocalAgentModelFields();
+        schedule(true);
+      };
+      renderLocalBranches(initialRepo, d?.branch || "");
+      renderLocalAgentModelFields(d?.agent || null);
+      if (repoPathValue && (!initialRepo || initialRepo.path !== repoPathValue)) {
+        inspectLocalRepoPath(repoPathValue, d?.branch || "").catch(() => {});
+      } else {
+        schedule(true);
+      }
+      return;
+    }
+
     const branches = Object.entries(desc.branches || {}),
       preferredBase =
         d?.baseBranch ||
@@ -444,9 +647,6 @@ function createForm() {
       base = branches.some(([name]) => name === preferredBase)
         ? preferredBase
         : branches.find(([, rev]) => rev === desc.revision)?.[0] || branches[0]?.[0] || "";
-    const branchOptions = branches.length
-      ? branches.map(([b, r]) => choiceOption(b, `${b} · ${r.slice(0, 8)}`, base)).join("")
-      : '<option value="">未检测到本地分支</option>';
     $("#repo-fields").innerHTML =
       llo || flex
         ? `<div class="pair"><label>本地仓库<select name="repo" title="${esc(desc.repo)}">${choiceOption(desc.repo, flex ? "PallasKernels" : "LLOScope", desc.repo)}</select></label>${adapt ? `<label>基准分支<select name="baseBranch">${branches.map(([b, r]) => choiceOption(b, `${b} · ${r.slice(0, 8)}`, base)).join("")}</select></label>` : ""}</div>${flex || adapt ? `<label>分支<input name="branch" list="local-branches-${form.wid}" value="${esc(d?.branch || "fow/" + form.wid)}" required></label><datalist id="local-branches-${form.wid}">${branches.map(([b]) => `<option value="${esc(b)}"></option>`).join("")}</datalist><small class="repo-note">${adapt ? "首次验收时自动创建工作树。按冻结提交验收，不包含未提交的改动。" : "Packed16 固定使用已验证的 perf/flex 基线；这里只选择实验分支。"}</small>` : '<small class="repo-note">只读验收，仅使用该提交的源码与测试。</small>'}`
@@ -476,13 +676,18 @@ function createForm() {
   let timeout,
     seq = 0;
   function schedule(immediate = false) {
+    if (!form.isConnected) return;
     const id = ++seq;
     clearTimeout(timeout);
     form.previewDigest = null;
-    form.querySelector("[type=submit]").disabled = true;
-    $("#preview-state").textContent = "正在生成合同预览…";
-    $("#digest").textContent = "";
-    $("#preview").textContent = "";
+    const submitBtn = form.querySelector("[type=submit]");
+    if (submitBtn) submitBtn.disabled = true;
+    const previewStateEl = $("#preview-state");
+    const digestEl = $("#digest");
+    const previewEl = $("#preview");
+    if (previewStateEl) previewStateEl.textContent = "正在生成合同预览…";
+    if (digestEl) digestEl.textContent = "校验中…";
+    if (previewEl) previewEl.textContent = "";
     const run = async () => {
       try {
         if (!form.isConnected) return;
@@ -490,6 +695,16 @@ function createForm() {
         if (editing) spec.editId = editing.work_id;
         const result = await api("/preview", spec);
         if (id !== seq || !form.isConnected) return;
+        if (result.preview?.budget?.graph?.stages) {
+          const stagesList = result.preview.budget.graph.stages;
+          $("#plan-stage-count").textContent = `${stagesList.length} 个阶段 · v${result.preview.budget.graph.version || 1}`;
+          $("#plan-stages").innerHTML = stagesList
+            .map(
+              (s, idx) =>
+                `<span class="mini-stage-pill">${stageIcon(s.id)}<span>${String(idx + 1).padStart(2, "0")} ${esc(s.name)}</span></span>`,
+            )
+            .join("");
+        }
         $("#preview").textContent = JSON.stringify(contractOrder(result.preview), null, 2);
         $("#preview-state").textContent = "合同已生成，可保存并审阅。";
         $("#digest").textContent = `摘要 ${result.digest.slice(0, 12)}`;
@@ -518,19 +733,36 @@ function formSpec(form, editing) {
   const data = {
     title: f.get("title"),
     objective: f.get("objective"),
-    maxTrials: [LLO, ADAPT].includes(p) ? 1 : Number(f.get("budget")),
+    maxTrials: [LOCAL_RUN, LLO, ADAPT].includes(p) ? 1 : Number(f.get("budget")),
   };
-  if ([LLO, FLEX, ADAPT].includes(p)) Object.assign(data, { repo: f.get("repo") });
-  if (p === ADAPT) data.baseBranch = f.get("baseBranch");
-  if ([LLO, ADAPT].includes(p)) {
-    data.suite = f.get("suite");
-    if (p === ADAPT) data.branch = f.get("branch");
+  if (p === LOCAL_RUN) {
+    const providerId = String(f.get("agentProvider") || "").trim();
+    const provider = (ui.providers || []).find((item) => item.id === providerId) || null;
+    const model = String(f.get("agentModel") || "").trim();
+    const effort = String(f.get("agentEffort") || "").trim();
+    data.repo = String(f.get("repo") || "").trim();
+    data.branch = String(f.get("branch") || "").trim();
+    data.workflow = String(f.get("workflow") || "local-agent-verify").trim();
+    data.acceptanceCriteria = String(f.get("acceptanceCriteria") || "").trim();
+    data.agent = {
+      id: providerId || "unconfigured-agent",
+      label: provider?.label || "未配置真实 Agent",
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    };
   } else {
-    data.targetRatio = 1 / Number(f.get("speedup"));
-    if (p === FLEX)
-      Object.assign(data, { branch: f.get("branch"), minRooflinePct: Number(f.get("roof")) });
-    if (f.get("defaultRoute") === "invalid") throw Error("请重新选择模型。");
-    data.models = { ...old?.models, defaultRoute: routeValue("defaultRoute") };
+    if ([LLO, FLEX, ADAPT].includes(p)) Object.assign(data, { repo: f.get("repo") });
+    if (p === ADAPT) data.baseBranch = f.get("baseBranch");
+    if ([LLO, ADAPT].includes(p)) {
+      data.suite = f.get("suite");
+      if (p === ADAPT) data.branch = f.get("branch");
+    } else {
+      data.targetRatio = 1 / Number(f.get("speedup"));
+      if (p === FLEX)
+        Object.assign(data, { branch: f.get("branch"), minRooflinePct: Number(f.get("roof")) });
+      if (f.get("defaultRoute") === "invalid") throw Error("请重新选择模型。");
+      data.models = { ...old?.models, defaultRoute: routeValue("defaultRoute") };
+    }
   }
   if (form.preset) {
     const preset = form.preset.preset;
@@ -570,17 +802,20 @@ function draftView(w) {
         <p class="objective">${esc(w.objective)}</p>
       </div>
       <div class="actions">
+        ${btn("cancel-run", "取消运行", "ban")}
         ${btn("edit-draft", needsUpdate ? "更新旧版草稿" : "编辑合同", "edit")}
         ${needsUpdate ? "<small>请先核对新版验收门槛，门禁条提供冻结合同操作</small>" : btn("freeze", "确认并冻结合同", "check", "primary")}
       </div>
     </div>
+    ${runMetaStrip(w)}
+    ${renderCancelConfirm(w)}
     ${renderHumanGateBar(w)}
     ${renderRunContext(w)}
     <div class="draft-strip">
       ${icon("git")}<code>${esc(c.workload.baseBranch || c.execution_profile_id)} @ ${esc(c.base_revision.slice(0, 8))}</code>
-      <span>${isLlo(w) ? c.workload.tests.length + " 个模块 · 两次清单一致" : targetLine(c) + " · " + w.max_trials + " 次"}</span>
+      <span>${isLocalRun(w) ? esc(c.workload.workflow?.name || "本地工作流") + " · " + esc(c.workload.agent?.label || "未配置 Agent") : isLlo(w) ? c.workload.tests.length + " 个模块 · 两次清单一致" : targetLine(c) + " · " + w.max_trials + " 次"}</span>
       ${btn("json-contract", "合同预览", "json", "plain")}
-      ${groupOf(w) !== "local" && !needsUpdate ? btn("insert-node", "绑定经验技能包", "plus") + btn("save-template", "另存为模板版本", "fork") : ""}
+      ${![LOCAL_RUN, "local"].includes(groupOf(w)) && !needsUpdate ? btn("insert-node", "绑定经验技能包", "plus") + btn("save-template", "另存为模板版本", "fork") : ""}
     </div>
     ${graph(w)}
     ${renderRoundtablePanel(w)}
@@ -913,30 +1148,42 @@ function graph(w) {
     complete = ["archived", "exported"].includes(w.status),
     failed = w.status === "no_winner",
     waitingApproval = w.status === "waiting_approval",
-    blocked = held(w),
+    blocked = held(w) || w.status === "blocked",
     active = w.draft
       ? "contract"
-      : ["prepared", "unknown", "queued"].includes(d?.state)
-        ? d.request?.verify
-          ? "verify"
-          : d.state === "queued"
-            ? "candidate"
-            : "reference"
-        : complete
+      : isLocalRun(w)
+        ? complete || w.status === "cancelled"
           ? ""
-          : waitingApproval
-            ? "archive"
-            : w.status === "verifying"
-              ? "verify"
-              : failed
-                ? "compare"
-                : llo
-                  ? "candidate"
-                  : !flex && !ev(w, "baseline").length
-                    ? "reference"
-                    : w.trials.length
-                      ? "feedback"
-                      : "initial";
+          : w.status === "blocked"
+            ? blockedOf(w)?.phase || "preflight"
+            : w.status === "waiting_approval"
+              ? "result"
+              : w.status === "verifying"
+                ? "verify"
+                : w.status === "baseline_ready"
+                  ? "agent_exec"
+                  : "preflight"
+        : ["prepared", "unknown", "queued"].includes(d?.state)
+          ? d.request?.verify
+            ? "verify"
+            : d.state === "queued"
+              ? "candidate"
+              : "reference"
+          : complete
+            ? ""
+            : waitingApproval
+              ? "archive"
+              : w.status === "verifying"
+                ? "verify"
+                : failed
+                  ? "compare"
+                  : llo
+                    ? "candidate"
+                    : !flex && !ev(w, "baseline").length
+                      ? "reference"
+                      : w.trials.length
+                        ? "feedback"
+                        : "initial";
   const oldDone = {
     contract: !!w.contract,
     reference: llo ? !!r : flex ? !!w.trials.length : !!ev(w, "baseline").length,
@@ -2145,7 +2392,10 @@ function refreshStructuredPreview() {
 async function workspaceAction(el, w) {
   const d = el.dataset,
     a = latestAssets().find((x) => x.id === (d.edit || d.download || d.use || d.retire || d.asset));
-  if (d.action === "proton-create" || d.protonFile) return protonAction(d, w);
+  if (d.action === "inspect-local-repo") {
+    const form = $("#create");
+    if (form?.inspectLocalRepo) await form.inspectLocalRepo();
+  } else if (d.action === "proton-create" || d.protonFile) return protonAction(d, w);
   if (d.action === "save-manifest")
     downloadJson(JSON.parse($("#snapshot").value), `${w.work_id}.json`);
   else if (d.action === "toggle-attention") {
@@ -2207,7 +2457,7 @@ async function workspaceAction(el, w) {
     if (!botId) throw Error("请选择要邀请的 Bot。");
     await submitInviteRoundtable(w.work_id, botId, reasonText);
   } else if (d.action === "poll-events" && w) {
-    await fetchRunEvents(w.work_id, false);
+    await Promise.all([fetchRunEvents(w.work_id, false), fetchRunArtifacts(w.work_id, true)]);
     render();
   } else if (d.evFilter) {
     ui.runEventFilter = d.evFilter;
@@ -2496,7 +2746,7 @@ async function workspaceAction(el, w) {
     ui.fold[d.fold] = !ui.fold[d.fold];
     render();
   } else if (d.action === "fold-all") {
-    ui.fold = Object.fromEntries([FLEX, LLO, ADAPT, PROTON, "local"].map((k) => [k, !ui.fold?.[FLEX]]));
+    ui.fold = Object.fromEntries([LOCAL_RUN, FLEX, LLO, ADAPT, PROTON, "local"].map((k) => [k, !ui.fold?.[FLEX]]));
     render();
   } else if (d.source) {
     ui.source = d.source;
