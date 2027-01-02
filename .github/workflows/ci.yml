@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    name: Windows CI (tests, lint, JS, ISCC)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check whitespace and conflict markers (git diff --check)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -eq 'pull_request' -and $env:PR_BASE_SHA) {
+            Write-Host "Running git diff --check against PR base $env:PR_BASE_SHA...HEAD"
+            git diff --check "$($env:PR_BASE_SHA)...HEAD"
+          } elseif (
+            $env:EVENT_NAME -eq 'push' -and
+            $env:PUSH_BEFORE_SHA -and
+            $env:PUSH_BEFORE_SHA -ne '0000000000000000000000000000000000000000'
+          ) {
+            Write-Host "Running git diff --check against push range $env:PUSH_BEFORE_SHA...$env:HEAD_SHA"
+            git diff --check "$($env:PUSH_BEFORE_SHA)...$($env:HEAD_SHA)"
+          } else {
+            git rev-parse --verify HEAD~1 *> $null
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Running git diff --check against HEAD~1...HEAD"
+              git diff --check HEAD~1...HEAD
+            } else {
+              Write-Host "Running git diff --check on working tree"
+              git diff --check
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install runtime and test dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          python -m pip install setuptools==80.10.2
+          python -m pip install -e ".[test]" cryptography pyyaml
+
+      # Policy: main currently carries pre-existing ruff findings in untouched legacy files.
+      # CI strictly gates all added/modified Python files on PRs and pushes to main without
+      # spuriously failing on untouched legacy code.
+      - name: Lint changed Python files with ruff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pyFiles = @()
+          if ($env:EVENT_NAME -eq 'pull_request' -and $env:PR_BASE_SHA) {
+            $pyFiles = @(git diff --name-only --diff-filter=ACMR "$($env:PR_BASE_SHA)...HEAD" -- "*.py")
+          } elseif (
+            $env:EVENT_NAME -eq 'push' -and
+            $env:PUSH_BEFORE_SHA -and
+            $env:PUSH_BEFORE_SHA -ne '0000000000000000000000000000000000000000'
+          ) {
+            $pyFiles = @(git diff --name-only --diff-filter=ACMR "$($env:PUSH_BEFORE_SHA)...$($env:HEAD_SHA)" -- "*.py")
+          } else {
+            git rev-parse --verify HEAD~1 *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $pyFiles = @(git diff --name-only --diff-filter=ACMR HEAD~1...HEAD -- "*.py")
+            }
+            $pyFiles += @("scripts/windows_release_smoke.py", "tests/test_ci_release_workflow.py")
+          }
+          $targets = @(
+            $pyFiles |
+              Where-Object { $_ -and (Test-Path $_) } |
+              Sort-Object -Unique
+          )
+          if ($targets.Count -eq 0) {
+            Write-Host "No added or modified Python files to lint."
+            exit 0
+          }
+          Write-Host "Running ruff check on $($targets.Count) Python file(s): $($targets -join ', ')"
+          python -m ruff check @targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check frontend JavaScript syntax (node --check)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $jsFiles = @(Get-ChildItem -Path "fow/web" -Filter "*.js" -File | Sort-Object Name)
+          if ($jsFiles.Count -eq 0) {
+            Write-Error "No JavaScript files found under fow/web."
+            exit 1
+          }
+          foreach ($file in $jsFiles) {
+            Write-Host "Syntax checking $($file.Name)"
+            node --check $file.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Host "Verified syntax of $($jsFiles.Count) JavaScript files."
+
+      - name: Run automated pytest suite
+        env:
+          FOW_LIVE_CC_SWITCH: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pytest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Ensure Inno Setup (ISCC.exe) is available
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Iscc {
+            $candidates = @(
+              $env:FOW_ISCC,
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )
+            foreach ($candidate in $candidates) {
+              if ($candidate -and (Test-Path $candidate)) {
+                return (Resolve-Path $candidate).Path
+              }
+            }
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not preinstalled; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Error "Failed to locate ISCC.exe after installation attempt."
+            exit 1
+          }
+          Write-Host "Using ISCC: $iscc"
+          "FOW_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          (Split-Path -Parent $iscc) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Inno Setup script compilation (setup.iss)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stagedJson = python scripts/windows_release_smoke.py stage-iscc-dummy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $staged = $stagedJson | ConvertFrom-Json
+          $appVersion = $staged.version
+          $expectedInstaller = $staged.expectedInstaller
+          Write-Host "Compiling packaging/windows/setup.iss for APP_VERSION=$appVersion"
+          try {
+            & $env:FOW_ISCC /Q "/DVersion=$appVersion" "packaging/windows/setup.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path $expectedInstaller)) {
+              Write-Error "ISCC.exe did not produce expected installer: $expectedInstaller"
+              exit 1
+            }
+            Write-Host "ISCC compile check passed: $expectedInstaller"
+          } finally {
+            python scripts/windows_release_smoke.py stage-iscc-dummy --cleanup
+          }
