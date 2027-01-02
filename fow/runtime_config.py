@@ -80,7 +80,7 @@ class DesktopRuntime:
             "team": "local",
             "member": username,
             "handle": username,
-            "role": "dev",
+            "role": "local",
             "permissions": [],
         }
 

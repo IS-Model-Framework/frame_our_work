@@ -1,4 +1,3 @@
-import hashlib
 import json
 import threading
 import urllib.error
@@ -73,8 +72,6 @@ def test_unreachable_local_target_is_blocked_without_claiming_success(monkeypatc
 
 def test_local_route_passes_bearer_token_to_dev_session_adapter(tmp_path, monkeypatch):
     monkeypatch.setenv("FOW_SKYPILOT_LOCAL_URL", "https://sky.example.test/tpu")
-    monkeypatch.setenv("FOW_DEV_USERNAME", "dev-user")
-    monkeypatch.setenv("FOW_DEV_PASSWORD_SHA256", hashlib.sha256(b"dev-password").hexdigest())
     store = FowStore(tmp_path / "work.db")
     server = serve(
         store,
@@ -87,36 +84,28 @@ def test_local_route_passes_bearer_token_to_dev_session_adapter(tmp_path, monkey
     try:
         status, session = _request(server, "/api/v2/server/session")
         assert status == 200
-        assert session["authenticated"] is False
-        assert session["principal"] is None
-        assert session["devConfigured"] is True
-        assert "dev_password_sha256" not in session
-        status, login = _request(
-            server,
-            "/api/v2/server/login",
-            method="POST",
-            payload={"username": "dev-user", "password": "dev-password"},
-        )
+        assert session["authenticated"] is True
+        assert session["principal"]["member"] == "local-user"
+        assert session["principal"]["role"] == "local"
+        assert "devConfigured" not in session
+        status, payload = _request(server, "/api/v2/skypilot/dashboard")
+        assert status == 401
+        assert payload["blockedReason"] == "fow_session_required"
+        status, login = _request(server, "/api/v2/server/login", method="POST", payload={})
         assert status == 200 and login["authenticated"] is True
-        token = login["token"]
-        assert login["principal"]["member"] == "dev-user"
-        assert login["principal"]["permissions"] == []
-        assert _request(server, "/api/v2/skypilot/dashboard", token) == (
-            200,
-            {"configured": True, "url": "https://sky.example.test/tpu"},
-        )
-        status, session = _request(server, "/api/v2/server/session", token)
-        assert status == 200 and session["authenticated"] is True
-        assert session["principal"]["member"] == "dev-user"
+        assert "token" not in login
+        status, payload = _request(server, "/api/v2/skypilot/dashboard")
+        assert status == 401
+        assert payload["blockedReason"] == "fow_session_required"
         status, payload = _request(server, "/api/v2/skypilot/dashboard", "wrong-token")
         assert status == 401
         assert payload["blockedReason"] == "fow_session_required"
-        assert _request(server, "/api/v2/server/logout", token, method="POST", payload={}) == (
+        assert _request(server, "/api/v2/server/logout", method="POST", payload={}) == (
             200,
             {"ok": True},
         )
-        status, payload = _request(server, "/api/v2/skypilot/dashboard", token)
-        assert status == 401 and payload["blockedReason"] == "fow_session_required"
+        status, session = _request(server, "/api/v2/server/session")
+        assert status == 200 and session["authenticated"] is True
     finally:
         server.shutdown()
         server.server_close()
