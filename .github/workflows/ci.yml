@@ -189,16 +189,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $staged = $stagedJson | ConvertFrom-Json
           $appVersion = $staged.version
-          $expectedInstaller = $staged.expectedInstaller
-          Write-Host "Compiling packaging/windows/setup.iss for APP_VERSION=$appVersion"
+          $isccOutDir = Join-Path ([System.IO.Path]::GetTempPath()) ("fow-ci-iscc-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $isccOutDir -Force | Out-Null
+          $expectedInstaller = Join-Path $isccOutDir $staged.installerName
+          Write-Host "Compiling packaging/windows/setup.iss for APP_VERSION=$appVersion into $isccOutDir"
           try {
-            & $env:FOW_ISCC /Q "/DVersion=$appVersion" "packaging/windows/setup.iss"
+            & $env:FOW_ISCC /Q "/DVersion=$appVersion" "/O$isccOutDir" "packaging/windows/setup.iss"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if (-not (Test-Path $expectedInstaller)) {
+            if (-not (Test-Path -LiteralPath $expectedInstaller)) {
               Write-Error "ISCC.exe did not produce expected installer: $expectedInstaller"
               exit 1
             }
             Write-Host "ISCC compile check passed: $expectedInstaller"
           } finally {
+            Remove-Item -LiteralPath $isccOutDir -Recurse -Force -ErrorAction SilentlyContinue
             python scripts/windows_release_smoke.py stage-iscc-dummy --cleanup
           }

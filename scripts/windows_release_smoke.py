@@ -621,27 +621,39 @@ def _parse_dummy_marker(marker_path: Path, expected_version: str) -> dict[str, A
         raise RuntimeError(
             f"ISCC dummy marker {marker_path} does not match expected version {expected_version!r}"
         )
-    managed = payload.get("managedFiles")
-    if not isinstance(managed, list) or not managed or not all(isinstance(x, str) for x in managed):
-        raise RuntimeError(f"Invalid ISCC dummy marker {marker_path}: missing managedFiles list")
-    for name in managed:
-        if not name or name in {".", ".."} or "/" in name or "\\" in name or Path(name).name != name:
+    managed_hashes = payload.get("managedFileHashes")
+    if not isinstance(managed_hashes, dict) or not managed_hashes:
+        raise RuntimeError(
+            f"Invalid ISCC dummy marker {marker_path}: missing managedFileHashes mapping"
+        )
+    validated_hashes: dict[str, str] = {}
+    for name, digest in managed_hashes.items():
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in {".", ".."}
+            or "/" in name
+            or "\\" in name
+            or Path(name).name != name
+        ):
             raise RuntimeError(
                 f"Invalid ISCC dummy marker {marker_path}: unsafe managed file {name!r}"
             )
-    exe_sha = str(payload.get("dummyExeSha256", "")).lower()
-    if len(exe_sha) != 64 or any(ch not in "0123456789abcdef" for ch in exe_sha):
-        raise RuntimeError(f"Invalid ISCC dummy marker {marker_path}: invalid dummyExeSha256")
+        clean_sha = str(digest).lower()
+        if len(clean_sha) != 64 or any(ch not in "0123456789abcdef" for ch in clean_sha):
+            raise RuntimeError(
+                f"Invalid ISCC dummy marker {marker_path}: invalid SHA-256 for {name!r}"
+            )
+        validated_hashes[name] = clean_sha
     return {
         "version": expected_version,
         "marker": ISCC_DUMMY_MARKER,
-        "managedFiles": list(managed),
-        "dummyExeSha256": exe_sha,
+        "managedFileHashes": validated_hashes,
     }
 
 
 def stage_iscc_dummy(repo_root: Path = ROOT, *, cleanup: bool = False) -> dict[str, Any]:
-    """Stage or clean up exact dummy ISCC files without ever deleting unknown/real files."""
+    """Stage or clean up exact hash-verified dummy ISCC files without touching real builds."""
     app_version = read_app_version(repo_root)
     dist_dir = repo_root / "packaging" / "dist" / "windows" / app_version
     marker = dist_dir / ISCC_DUMMY_MARKER
@@ -667,18 +679,15 @@ def stage_iscc_dummy(repo_root: Path = ROOT, *, cleanup: bool = False) -> dict[s
         removed_files: list[str] = []
         preserved_files: list[str] = []
 
-        for name in marker_data["managedFiles"]:
+        # Only delete a managed file when its exact SHA-256 matches the recorded dummy hash.
+        for name, expected_sha in marker_data["managedFileHashes"].items():
             target = dist_dir / name
             if not target.exists() and not target.is_symlink():
                 continue
-            if target.is_dir() and not target.is_symlink():
+            if target.is_symlink() or not target.is_file():
                 preserved_files.append(name)
                 continue
-            if (
-                name == dummy_exe_name
-                and target.is_file()
-                and sha256_file(target) != marker_data["dummyExeSha256"]
-            ):
+            if sha256_file(target) != expected_sha:
                 preserved_files.append(name)
                 continue
             target.unlink()
@@ -714,38 +723,39 @@ def stage_iscc_dummy(repo_root: Path = ROOT, *, cleanup: bool = False) -> dict[s
                     f"without marker {ISCC_DUMMY_MARKER!r} (may contain real build artifacts)."
                 )
             existing_marker = _parse_dummy_marker(marker, app_version)
-            allowed = set(existing_marker["managedFiles"]) | {ISCC_DUMMY_MARKER}
+            managed_hashes = existing_marker["managedFileHashes"]
+            allowed = set(managed_hashes) | {ISCC_DUMMY_MARKER}
             unexpected = [name for name in existing_names if name not in allowed]
             if unexpected:
                 raise RuntimeError(
                     f"Refusing to stage dummy ISCC files into {dist_dir}: "
                     f"unexpected files present {unexpected!r}"
                 )
-            existing_exe = dist_dir / dummy_exe_name
-            if existing_exe.is_file() and sha256_file(existing_exe) != existing_marker["dummyExeSha256"]:
-                raise RuntimeError(
-                    f"Refusing to overwrite non-dummy {existing_exe} in {dist_dir}."
-                )
+            for name, expected_sha in managed_hashes.items():
+                existing_file = dist_dir / name
+                if existing_file.is_file() and sha256_file(existing_file) != expected_sha:
+                    raise RuntimeError(
+                        f"Refusing to overwrite non-dummy {existing_file} in {dist_dir}."
+                    )
 
     dist_dir.mkdir(parents=True, exist_ok=True)
     dummy_exe = dist_dir / dummy_exe_name
     dummy_exe.write_bytes(ISCC_DUMMY_EXE_BYTES)
     dummy_sha = sha256_file(dummy_exe)
-    managed_files = [dummy_exe_name, installer_name]
+    managed_file_hashes = {dummy_exe_name: dummy_sha}
     marker_payload = {
         "version": app_version,
         "marker": ISCC_DUMMY_MARKER,
-        "managedFiles": managed_files,
-        "dummyExeSha256": dummy_sha,
+        "managedFileHashes": managed_file_hashes,
     }
     marker.write_text(json.dumps(marker_payload, indent=2) + "\n", encoding="utf-8", newline="\n")
     return {
         "version": app_version,
         "distDir": str(dist_dir),
         "marker": str(marker),
-        "managedFiles": managed_files,
+        "managedFileHashes": managed_file_hashes,
         "dummyExe": str(dummy_exe),
-        "expectedInstaller": str(dist_dir / installer_name),
+        "installerName": installer_name,
     }
 
 
