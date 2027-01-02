@@ -571,3 +571,156 @@ def test_stage_iscc_dummy_cleanup_never_deletes_coexisting_real_files_when_marke
     assert "frame-our-work.exe" in cleaned_after_replace["preservedFiles"]
     assert real_exe.read_bytes() == b"REAL-REPLACED-PYINSTALLER-EXE"
     assert not (dist_dir / smoke.ISCC_DUMMY_MARKER).exists()
+
+
+def test_smoke_terminates_full_process_tree_and_waits_for_exe_release_before_uninstall(
+    tmp_path: Path,
+) -> None:
+    # 1. Direct unit check of _terminate_process_tree on Windows: taskkill /F /T /PID runs
+    #    FIRST (before any single-process terminate/kill) and falls back safely to proc.kill().
+    events: list[str] = []
+
+    class _SlowChildProc:
+        pid = 51515
+
+        def __init__(self, *, taskkill_terminates: bool) -> None:
+            self._code: int | None = None
+            self._taskkill_terminates = taskkill_terminates
+
+        def poll(self) -> int | None:
+            return self._code
+
+        def terminate(self) -> None:
+            events.append("terminate")
+            self._code = 0
+
+        def kill(self) -> None:
+            events.append("kill")
+            self._code = -9
+
+        def wait(self, timeout: float | None = None) -> int:
+            events.append("wait")
+            if self._code is None:
+                self._code = 0
+            return self._code
+
+    proc_ok = _SlowChildProc(taskkill_terminates=True)
+
+    def fake_taskkill_ok(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        events.append(" ".join(cmd))
+        proc_ok._code = 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    smoke._terminate_process_tree(proc_ok, runner=fake_taskkill_ok, is_windows=True)
+    assert events[0] == "taskkill /F /T /PID 51515"
+    assert "terminate" not in events
+    assert "kill" not in events
+
+    # Fallback to proc.kill() when taskkill fails or raises OSError.
+    events.clear()
+    proc_fallback = _SlowChildProc(taskkill_terminates=False)
+
+    def fake_taskkill_missing(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        events.append("taskkill-error")
+        raise OSError("taskkill unavailable")
+
+    smoke._terminate_process_tree(proc_fallback, runner=fake_taskkill_missing, is_windows=True)
+    assert events[:2] == ["taskkill-error", "kill"]
+
+    # 2. End-to-end smoke orchestration check: taskkill /F /T /PID AND executable-release wait
+    #    both complete strictly BEFORE unins000.exe is invoked.
+    version = "0.13.8"
+    exe = tmp_path / "frame-our-work.exe"
+    exe.write_bytes(b"MZ-fake-exe-content")
+    installer = tmp_path / f"Frame-Our-Work-{version}-Setup.exe"
+    installer.write_bytes(b"fake-setup-installer")
+    app_update = tmp_path / "app-update.json"
+    app_update.write_text(
+        json.dumps(
+            {
+                "version": version,
+                "releaseTag": f"v{version}",
+                "assetName": installer.name,
+                "sha256": smoke.sha256_file(installer),
+                "sizeBytes": installer.stat().st_size,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    timeline: list[str] = []
+    probe_attempts = {"count": 0}
+
+    def fake_runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "taskkill":
+            timeline.append(" ".join(cmd))
+        elif cmd[0] == str(installer):
+            timeline.append("install")
+            dir_arg = next(part for part in cmd if part.startswith("/DIR="))
+            install_dir = Path(dir_arg.split("=", 1)[1])
+            install_dir.mkdir(parents=True, exist_ok=True)
+            (install_dir / "frame-our-work.exe").write_bytes(exe.read_bytes())
+            (install_dir / "unins000.exe").write_bytes(b"fake-uninstaller")
+        elif Path(cmd[0]).name == "unins000.exe":
+            timeline.append("uninstall")
+            install_dir = Path(cmd[0]).parent
+            (install_dir / "frame-our-work.exe").unlink()
+            (install_dir / "unins000.exe").unlink()
+            install_dir.rmdir()
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    class _SmokeProc:
+        pid = 62626
+
+        def __init__(self, _cmd: list[str], **_kwargs: Any) -> None:
+            self._code: int | None = None
+
+        def poll(self) -> int | None:
+            return self._code
+
+        def terminate(self) -> None:
+            self._code = 0
+
+        def kill(self) -> None:
+            self._code = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self._code = 0
+            return 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            return ("", "")
+
+    def fake_http_get(url: str, *, timeout: float = 5.0) -> tuple[int, bytes]:
+        if url.endswith("/api/v2/health"):
+            return 200, json.dumps({"ok": True, "version": version}).encode("utf-8")
+        if url.endswith("/api/v2/app/update"):
+            return 200, json.dumps({"available": False, "currentVersion": version}).encode("utf-8")
+        if url.endswith("/"):
+            return 200, b"<!doctype html><html></html>"
+        return 404, b""
+
+    def fake_write_probe(_path: Path) -> None:
+        probe_attempts["count"] += 1
+        if probe_attempts["count"] < 3:
+            raise PermissionError("file briefly held by exiting PyInstaller child")
+        timeline.append("exe-released")
+
+    report = smoke.run_clean_room_smoke(
+        installer,
+        exe,
+        app_update,
+        expected_version=version,
+        runner=fake_runner,
+        popen=_SmokeProc,
+        http_get=fake_http_get,
+        executable_release_timeout_seconds=5.0,
+        write_probe=fake_write_probe,
+    )
+    assert report["uninstallClean"] is True
+    assert probe_attempts["count"] == 3
+    assert timeline.index("exe-released") < timeline.index("uninstall")
+    if smoke.os.name == "nt":
+        assert "taskkill /F /T /PID 62626" in timeline
+        assert timeline.index("taskkill /F /T /PID 62626") < timeline.index("exe-released")

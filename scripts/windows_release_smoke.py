@@ -251,21 +251,30 @@ def _terminate_process_tree(
     proc: subprocess.Popen[Any],
     *,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    is_windows: bool | None = None,
 ) -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
-        proc.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    if os.name == "nt" and proc.poll() is None:
-        runner(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    """Terminate the full process tree (including PyInstaller --onefile children)."""
+    windows = (os.name == "nt") if is_windows is None else is_windows
+    if windows:
+        # Run taskkill /F /T FIRST while the parent PID is still alive so Windows
+        # tears down both the PyInstaller bootloader parent and its child worker.
+        try:
+            runner(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    elif proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     if proc.poll() is None:
         try:
             proc.kill()
@@ -275,6 +284,37 @@ def _terminate_process_tree(
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass
+
+
+def _default_write_probe(path: Path) -> None:
+    with path.open("r+b"):
+        return
+
+
+def _wait_for_executable_released(
+    exe_path: Path,
+    *,
+    timeout_seconds: float = 10.0,
+    poll_interval_seconds: float = 0.2,
+    write_probe: Callable[[Path], Any] = _default_write_probe,
+) -> None:
+    """Wait until no process holds an execution/write lock on the installed EXE."""
+    deadline = time.monotonic() + timeout_seconds
+    last_error: OSError | None = None
+    while True:
+        if not exe_path.exists():
+            return
+        try:
+            write_probe(exe_path)
+            return
+        except OSError as exc:
+            last_error = exc
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Installed executable remained locked after terminating process tree: "
+                f"{exe_path} ({last_error})"
+            )
+        time.sleep(poll_interval_seconds)
 
 
 def run_clean_room_smoke(
@@ -287,7 +327,9 @@ def run_clean_room_smoke(
     popen: Callable[..., subprocess.Popen[Any]] = subprocess.Popen,
     http_get: Callable[..., tuple[int, bytes]] = _http_get,
     startup_timeout_seconds: float = 60.0,
+    executable_release_timeout_seconds: float = 10.0,
     uninstall_wait_seconds: float = 20.0,
+    write_probe: Callable[[Path], Any] = _default_write_probe,
 ) -> dict[str, Any]:
     """Silently install, HTTP-smoke, and uninstall the Windows installer in isolation."""
     if not installer_path.is_file():
@@ -438,6 +480,12 @@ def run_clean_room_smoke(
                 _terminate_process_tree(app_proc, runner=runner)
             manifest_server.shutdown()
             manifest_server.server_close()
+
+        _wait_for_executable_released(
+            installed_exe,
+            timeout_seconds=executable_release_timeout_seconds,
+            write_probe=write_probe,
+        )
 
         uninstaller = install_dir / "unins000.exe"
         if not uninstaller.is_file():
