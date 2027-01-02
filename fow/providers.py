@@ -19,10 +19,16 @@ from urllib.parse import quote, urlsplit
 
 from . import search
 from .domain import canonical_json, digest_json
+from .secret_store import SecretStore
 from .store import StoreError
 
 STAGES = ("initial", "feedback", "diagnose")
 LOCAL_PROVIDER_SOURCES = frozenset({"local_llm", "local_tool", "team_hub"})
+
+
+def _provider_path() -> Path:
+    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share"))
+    return root / "FrameOurWork" / "providers.json"
 
 
 @dataclass(frozen=True)
@@ -470,10 +476,68 @@ def _lookup_efforts(model, by_model):
 
 class Providers:
     def __init__(self, home=None):
+        explicit_home = home is not None
         self.home = home or Path.home()
+        configured = os.environ.get("FOW_PROVIDERS_PATH", "").strip()
+        self.provider_path = (
+            Path(configured).expanduser()
+            if configured
+            else (self.home / "providers.json" if explicit_home else _provider_path())
+        )
+        self.secret_store = SecretStore(self.provider_path.with_suffix(".key"))
         self.manual = {}
         self.bindings: dict[tuple[str, str, int], LocalBotBinding] = {}
         self.login_process = None
+        self._load_manual()
+
+    def _load_manual(self):
+        if not self.provider_path.is_file():
+            return
+        try:
+            payload = json.loads(self.provider_path.read_text("utf-8"))
+            rows = payload.get("providers", []) if isinstance(payload, dict) else []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                key = self.secret_store.unprotect(str(row["key"]))
+                ref = str(row["id"])
+                self.manual[ref] = {
+                    "label": str(row["label"]),
+                    "base": str(row["base"]),
+                    "key": key,
+                    "models": list(row["models"]),
+                    "wire": str(row["wire"]),
+                    "efforts": list(row.get("efforts", [])),
+                }
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            self.manual = {}
+
+    def _save_manual(self):
+        self.provider_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "providers": [
+                {
+                    "id": ref,
+                    "label": value["label"],
+                    "base": value["base"],
+                    "models": value["models"],
+                    "wire": value["wire"],
+                    "efforts": value.get("efforts", []),
+                    "key": self.secret_store.protect(value["key"]),
+                }
+                for ref, value in self.manual.items()
+            ],
+        }
+        fd, name = tempfile.mkstemp(prefix="providers-", suffix=".tmp", dir=self.provider_path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+            os.replace(name, self.provider_path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
 
     def bind(
         self,
@@ -643,7 +707,7 @@ class Providers:
         key = data["apiKey"].strip()
         name = data["model"].strip()
         wire = data["wire"]
-        if not key or not name or wire not in ("chat", "responses") or len(name) > 120:
+        if not key or not name or wire not in ("chat", "responses", "anthropic", "gemini") or len(name) > 120:
             raise StoreError("请填写模型、API Key 并选择协议。")
         ref = "api:" + digest_json([base, name, wire])[:16]
         self.manual[ref] = {
@@ -656,6 +720,14 @@ class Providers:
             if isinstance(data.get("efforts", []), list)
             else [],
         }
+        self._save_manual()
+        return ref
+
+    def remove(self, ref):
+        if not isinstance(ref, str) or ref not in self.manual:
+            raise StoreError("provider not found")
+        del self.manual[ref]
+        self._save_manual()
         return ref
 
     def sources(self):

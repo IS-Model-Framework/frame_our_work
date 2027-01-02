@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import tempfile
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -40,7 +41,7 @@ STATIC_ROOT = Path(__file__).parents[1] / "fow/web"
 SHOT_DIR = Path(
     os.getenv(
         "FOW_PT_SHOT_DIR",
-        r"C:\Users\qihang\AppData\Roaming\orca\chat-scratch\632de3dab2a92f652b8609e6219b0ef8\projects_tasks_screenshots",
+        str(Path(tempfile.gettempdir()) / "frame-our-work" / "projects_tasks_screenshots"),
     )
 )
 

@@ -103,3 +103,23 @@ def test_old_route_stays_valid(tmp_path):
     assert (
         registry.routes({"initial": {"id": ref, "model": "model"}})["initial"]["model"] == "model"
     )
+
+
+def test_custom_provider_persists_encrypted_key_and_supports_protocols(tmp_path):
+    registry = Providers(tmp_path)
+    secret = "do-not-write-this"
+    ref = registry.add(
+        {
+            "base": "https://api.anthropic.com",
+            "apiKey": secret,
+            "model": "claude-sonnet",
+            "wire": "anthropic",
+        }
+    )
+    saved = (tmp_path / "providers.json").read_text(encoding="utf-8")
+    assert secret not in saved
+    restored = Providers(tmp_path)
+    assert restored.sources()[ref]["key"] == secret
+    assert restored.sources()[ref]["wire"] == "anthropic"
+    restored.remove(ref)
+    assert ref not in Providers(tmp_path).sources()

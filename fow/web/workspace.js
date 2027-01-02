@@ -2074,7 +2074,7 @@ function modelView() {
               ${ready.map((p) => `<button data-source="${esc(p.id)}" aria-pressed="${source === p}"><i>${icon(p.agent ? "stack" : "monitor")}</i><span>${esc(p.label)}<small>${esc(p.wire)} · ${p.models.length} 个模型</small></span></button>`).join("")}
             </nav>
             <section>
-              <div class="spread"><h2>${icon("bolt")} ${esc(source.label)}</h2><span class="meta-chip">${esc(source.wire)}</span></div>
+              <div class="spread"><h2>${icon("bolt")} ${esc(source.label)}</h2><span class="meta-chip">${esc(source.wire)}</span>${source.id?.startsWith("api:") ? `<button class="plain" data-action="delete-provider" data-provider-id="${esc(source.id)}">删除来源</button>` : ""}</div>
               <div class="catalog">${source.models.map((m, j) => `<button data-test-model="${j}" data-provider="${i}" aria-pressed="${m === selected}">${icon(m === selected ? "check" : "circle")}${esc(m)}</button>`).join("")}</div>
               <div class="probe">
                 <input type="hidden" name="probe" value="${i}">
@@ -2102,9 +2102,11 @@ function openAddProviderModal() {
         <label>协议<select name="wire">
           <option value="responses">OpenAI Responses（支持思考强度）</option>
           <option value="chat">OpenAI Chat Completions</option>
+          <option value="anthropic">Anthropic Messages</option>
+          <option value="gemini">Gemini generateContent</option>
         </select></label>
       </div>
-      <label>API Key（仅保存在当前进程内存，不写入合同）<input name="apiKey" type="password" placeholder="sk-..." required></label>
+      <label>API Key（仅保存在本机安全存储，不写入合同或团队服务端）<input name="apiKey" type="password" placeholder="sk-..." required></label>
       <label>支持的思考强度（逗号分隔，留空表示未声明）<input name="efforts" placeholder="low, medium, high"></label>
     </form>`,
     btn("close", "取消") + btn("submit-add-provider", "添加来源", "check", "primary"),
@@ -2653,6 +2655,14 @@ async function workspaceAction(el, w) {
     dialog.close();
     render();
     $("#notice").textContent = "已添加自定义模型来源。";
+  } else if (d.action === "delete-provider") {
+    const id = el.dataset.providerId;
+    if (!id || !window.confirm("删除这个本机模型来源？")) return;
+    const res = await api("/providers", { action: "delete", id });
+    ui.providers = res.providers || [];
+    ui.source = ui.providers.find((p) => p.models?.length)?.id || null;
+    render();
+    $("#notice").textContent = "已删除本机模型来源。";
   } else if (d.monitorGroup != null) {
     ui.monitorGroup = d.monitorGroup;
     render();

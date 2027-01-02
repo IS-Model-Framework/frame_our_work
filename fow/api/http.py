@@ -517,6 +517,9 @@ class FowApi:
         if route == ["templates", "draft"] and method == "POST":
             return 200, self._draft_template(data)
         if route == ["providers"] and method == "POST":
+            if data.get("action") == "delete":
+                self.executor.providers.remove(data.get("id"))
+                return 200, {"providers": self.executor.providers.catalog()}
             ref = self.executor.providers.add(data)
             return 201, {"id": ref, "providers": self.executor.providers.catalog()}
         if method == "GET" and route == ["skypilot", "dashboard"]:
