@@ -71,7 +71,7 @@ def test_update_status_uses_official_manifest_by_default(monkeypatch):
         assert timeout == 8
         return io.BytesIO(json.dumps(manifest).encode("utf-8"))
 
-    monkeypatch.setattr(update, "urlopen", fake_urlopen)
+    monkeypatch.setattr(update, "_open_update_url", fake_urlopen)
 
     result = update_status()
 
@@ -96,7 +96,7 @@ def test_update_status_handles_incomplete_manifest_response(monkeypatch):
     def fail_urlopen(request, timeout):
         raise IncompleteRead(b'{"version":', 32)
 
-    monkeypatch.setattr(update, "urlopen", fail_urlopen)
+    monkeypatch.setattr(update, "_open_update_url", fail_urlopen)
 
     result = update_status()
 
@@ -221,7 +221,7 @@ def test_manifest_urls_try_team_mirror_before_official_fallback(monkeypatch):
             raise update.URLError("offline")
         return io.BytesIO(json.dumps(manifest).encode("utf-8"))
 
-    monkeypatch.setattr(update, "urlopen", fake_urlopen)
+    monkeypatch.setattr(update, "_open_update_url", fake_urlopen)
     result = update._manifest_from_url("https://team.example.test")
 
     assert result == manifest
@@ -246,6 +246,69 @@ def test_manifest_urls_skip_non_https_mirrors(monkeypatch):
     )
     monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
     assert update._manifest_urls()[0] == "http://localhost:4174/app-update.json"
+
+
+def test_manifest_redirect_downgrade_is_rejected(monkeypatch):
+    monkeypatch.setenv(update.UPDATE_MANIFEST_URL_ENV, "https://updates.example.test/app-update.json")
+
+    def fake_build_opener(handler):
+        class RedirectingOpener:
+            def open(self, request, timeout):
+                return handler.redirect_request(
+                    request,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    "http://updates.example.test/app-update.json",
+                )
+
+        return RedirectingOpener()
+
+    monkeypatch.setattr(update, "build_opener", fake_build_opener)
+
+    with pytest.raises(update.URLError, match="https"):
+        update._manifest_from_url()
+
+
+def test_installer_redirect_downgrade_is_rejected(monkeypatch, tmp_path):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    download_dir = tmp_path / "fow-update-test"
+    download_dir.mkdir()
+    monkeypatch.setattr(update.tempfile, "mkdtemp", lambda prefix: str(download_dir))
+    started = []
+    monkeypatch.setattr(update.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+
+    def fake_build_opener(handler):
+        class RedirectingOpener:
+            def open(self, request, timeout):
+                return handler.redirect_request(
+                    request,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    "http://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
+                )
+
+        return RedirectingOpener()
+
+    monkeypatch.setattr(update, "build_opener", fake_build_opener)
+
+    with pytest.raises(ValueError, match="https"):
+        update.install_windows_update(
+            {
+                "version": "0.13.9",
+                "installerUrl": "http://localhost:4174/Frame-Our-Work-0.13.9-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "sha256": "a" * 64,
+                "sizeBytes": 10,
+            }
+        )
+
+    assert started == []
+    assert not download_dir.exists()
 
 
 def test_setup_environment_removes_pyinstaller_state_and_mei_path(monkeypatch):

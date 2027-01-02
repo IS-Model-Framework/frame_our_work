@@ -14,7 +14,7 @@ from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .client_config import (
     UPDATE_MANIFEST_URL_ENV,
@@ -84,7 +84,7 @@ def _manifest_from_url(server_url: str | None = None) -> dict | None:
     for url in _manifest_urls(server_url):
         try:
             request = Request(url, headers={"Accept": "application/json"})
-            with urlopen(request, timeout=8) as response:
+            with _open_update_url(request, timeout=8) as response:
                 value = json.loads(response.read().decode("utf-8"))
             if not isinstance(value, dict):
                 raise ValueError("update manifest must be a JSON object")
@@ -109,6 +109,19 @@ def _validated_update_url(value: str, field: str) -> str:
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
         raise ValueError(f"update {field} must be an https URL")
     return str(value).strip()
+
+
+class _HTTPSRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validated_update_url(newurl, "redirect URL")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_update_url(request: Request, *, timeout: int):
+    opener = build_opener(_HTTPSRedirectHandler())
+    response = opener.open(request, timeout=timeout)
+    _validated_update_url(response.geturl(), "final URL")
+    return response
 
 
 def _validated_manifest(manifest: dict) -> dict:
@@ -262,7 +275,7 @@ def install_windows_update(manifest: dict) -> dict:
         request = Request(checked["installerUrl"], headers={"Accept": "application/octet-stream"})
         digest = hashlib.sha256()
         downloaded = 0
-        with urlopen(request, timeout=30) as response, target.open("wb") as output:
+        with _open_update_url(request, timeout=30) as response, target.open("wb") as output:
             while chunk := response.read(1024 * 1024):
                 digest.update(chunk)
                 downloaded += len(chunk)
