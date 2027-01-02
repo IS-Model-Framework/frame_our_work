@@ -1507,7 +1507,7 @@ class FowStore:
 
     def get_run_artifacts(self, run_id: str, team_id: str | None = None) -> list[dict[str, Any]]:
         self._trial_work(run_id, team_id)
-        return [self._run_artifact_dict(row) for row in self._conn.execute("SELECT * FROM run_artifacts WHERE trial_id=? ORDER BY created_at,artifact_id", (run_id,)).fetchall()]
+        return [self._run_artifact_dict(row) for row in self._conn.execute("SELECT * FROM run_artifacts WHERE trial_id=? ORDER BY created_at, rowid", (run_id,)).fetchall()]
 
     def get_artifact(self, artifact_id: str, team_id: str | None = None) -> dict[str, Any]:
         row = self._conn.execute("SELECT a.*, w.team_id FROM run_artifacts a JOIN works w ON w.work_id=a.work_id WHERE a.artifact_id=?", (artifact_id,)).fetchone()
