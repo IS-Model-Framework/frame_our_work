@@ -33,9 +33,9 @@ def test_update_status_reports_new_manifest(monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.5",
-                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.5-Setup.exe",
-                "assetName": "Frame-Our-Work-0.13.4-Setup.exe",
+                "version": "0.13.6",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.6-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.6-Setup.exe",
                 "sha256": "a" * 64,
                 "sizeBytes": 1234,
                 "releaseNotes": "改进更新流程。",
@@ -46,7 +46,7 @@ def test_update_status_reports_new_manifest(monkeypatch):
     result = update_status()
 
     assert result["available"] is True
-    assert result["currentVersion"] == APP_VERSION == "0.13.4"
+    assert result["currentVersion"] == APP_VERSION == "0.13.5"
     assert result["sizeBytes"] == 1234
     assert result["installerUrl"].endswith("Setup.exe")
 
@@ -122,7 +122,7 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
         "FOW_UPDATE_MANIFEST",
         json.dumps(
             {
-                "version": "0.13.5",
+                "version": "0.13.6",
                 "installerUrl": "https://example.test/app.exe",
                 "sha256": "b" * 64,
                 "sizeBytes": 10,
