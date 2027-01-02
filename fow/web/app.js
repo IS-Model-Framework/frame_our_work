@@ -599,10 +599,8 @@ function renderLogin(session) {
   document.body.classList.add("sign-in");
   const config = ui.authConfig || session;
   if (config.login_mode === "local") {
-    const message = session.devConfigured === false
-      ? "Local Dev authentication is not configured."
-      : session.error || "Sign in with the configured local Dev account.";
-    content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>Frame Our Work Dev login</h1></div><p class="sub" role="status">${esc(message)}</p><label>Username<input id="dev-username" autocomplete="username" required></label><label>Password<input id="dev-password" type="password" autocomplete="current-password" required></label><div class="actions"><button class="primary" data-action="dev-login" ${session.devConfigured === false ? "disabled" : ""}>Sign in</button><button class="plain" data-action="retry-team">Retry</button></div></div></section>`;
+    const message = session.error || "本地模式无需 Dev 账号，直接进入本机工作区。";
+    content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>进入本地工作区</h1></div><p class="sub" role="status">${esc(message)}</p><div class="actions"><button class="primary" data-action="local-mode">进入本地模式</button><button class="plain" data-action="retry-team">返回登录</button></div></div></section>`;
     return;
   }
   const message =
@@ -619,6 +617,13 @@ function renderLogin(session) {
     : "";
   content.innerHTML = `<section class="login-screen"><div class="login-card"><div class="login-brand"><img src="/icon.svg" alt="" width="44" height="44"><h1>\u767b\u5f55 Frame Our Work</h1></div><p class="sub" role="status">${esc(message)}</p><fieldset class="login-mode"><legend>1. 选择工作方式</legend><label class="mode-choice"><input type="radio" name="login-login-mode" value="dingtalk" ${config.login_mode !== "local" ? "checked" : ""}><span><b>团队模式 · ${esc(loginModeTerm)}</b><small>连接团队服务器，读取共享任务和负责人信息。</small></span></label><label class="mode-choice"><input type="radio" name="login-login-mode" value="local" ${config.login_mode === "local" ? "checked" : ""}><span><b>本地模式</b><small>只在此设备保存实验，不连接团队服务器。</small></span></label></fieldset><p class="login-mode-note" role="status"></p><div class="login-team-fields"><label>2. 团队服务器地址<input id="login-server-url" type="url" value="${esc(config.server_url || "")}" required></label><label>CA 证书路径（可选）<input id="login-ca-file" value="${esc(config.ca_file || "")}"></label><small>团队模式需要此地址；本地模式不会使用这些字段。</small></div><div class="actions"><button class="primary" data-action="save-login-config">保存并重检</button><button class="primary login-team-action" data-action="dingtalk-login" ${session.ready ? "" : "disabled"}>开始钉钉登录</button><button class="plain login-team-action" data-action="retry-team">重新检查连接</button></div>${shortcut}</div></section>`;
   syncLoginModeFields();
+  if (config.login_mode !== "local") {
+    const localEntry = document.createElement("button");
+    localEntry.className = "plain";
+    localEntry.dataset.action = "local-mode";
+    localEntry.textContent = "进入离线本地模式";
+    content.querySelector(".login-card .actions")?.append(localEntry);
+  }
 }
 
 function syncLoginModeFields() {
@@ -1401,17 +1406,17 @@ async function handle(el) {
     case "dev-entry":
       ui.devMode = true;
       return startWorkspace();
+    case "local-mode":
+      await api("/server/config", {
+        login_mode: "local",
+        server_url: ui.authConfig?.server_url || "https://fow.frame.infiscale.cn",
+        ca_file: null,
+      });
+      ui.authToken = null;
+      localStorage.removeItem("fow.authToken");
+      return startWorkspace();
     case "retry-team":
       return startWorkspace();
-    case "dev-login": {
-      const result = await api("/server/login", {
-        username: $("#dev-username")?.value || "",
-        password: $("#dev-password")?.value || "",
-      });
-      ui.authToken = result.token;
-      localStorage.setItem("fow.authToken", ui.authToken);
-      return startWorkspace();
-    }
     case "save-login-config":
       return saveAuthConfig("login");
     case "dingtalk-login": {

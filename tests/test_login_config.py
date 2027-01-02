@@ -144,6 +144,31 @@ def test_server_config_switches_between_dingtalk_and_local(tmp_path, monkeypatch
         store.close()
 
 
+def test_local_mode_enters_without_dev_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("FOW_DEV_USERNAME", raising=False)
+    monkeypatch.delenv("FOW_DEV_PASSWORD_SHA256", raising=False)
+    store = FowStore(tmp_path / "work.db")
+    server = serve(
+        store,
+        port=0,
+        client_config=FowClientConfig("local", DEFAULT_SERVER_URL, None),
+        config_path=tmp_path / "client_config.json",
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, session = request(server, "GET", "/api/v2/server/session")
+        assert status == 200
+        assert session["authenticated"] is True
+        assert session["principal"]["member"] == "local-user"
+        assert "devConfigured" not in session
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.executor.close()
+        store.close()
+
+
 def test_unreachable_hub_returns_network_diagnostic(tmp_path, monkeypatch):
     class Offline:
         def __init__(self, url, ca_file=None):

@@ -91,12 +91,7 @@ def lower(folder, heads):
     interpreter = (
         [python]
         if python
-        else [
-            "bash",
-            "-c",
-            'py="$HOME/.venvs/flex-cycles-f9ee0be/bin/python"; if [ ! -x "$py" ]; then py=python3; fi; exec "$py" "$@"',
-            "fow-lower",
-        ]
+        else ["python3"]
     )
     try:
         p = subprocess.run(
