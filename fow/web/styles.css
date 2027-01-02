@@ -2342,6 +2342,36 @@ th {
   overflow: hidden;
 }
 
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--brand);
+  border-radius: var(--radius);
+  background: var(--brand-soft);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(40, 50, 80, 0.08);
+}
+
+.app-update-banner > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.app-update-banner span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.app-update-banner .actions {
+  flex-shrink: 0;
+}
+
 .source-panel nav {
   display: block;
   padding: 14px 10px;

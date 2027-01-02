@@ -129,7 +129,9 @@ class DesktopRuntime:
         if route == "/api/v2/app/update" and method == "GET":
             from .update import update_status
 
-            return 200, update_status()
+            return 200, update_status(
+                self.config.server_url if self.config.login_mode == "dingtalk" else None
+            )
         if route == "/api/v2/server/config":
             if method == "GET":
                 return 200, self.config_payload()

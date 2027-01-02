@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import os
 import runpy
 import shutil
 import threading
@@ -11,9 +12,11 @@ from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
+from web_test_support import wait_for_local_server
 
 from fow import FowStore, update
-from fow.api.http import FowApi
+from fow.api.http import FowApi, serve
+from fow.client_config import UPDATE_MANIFEST_URLS_ENV
 from fow.update import APP_VERSION, update_status
 from fow.version import APP_VERSION as CANONICAL_APP_VERSION
 
@@ -68,7 +71,7 @@ def test_update_status_uses_official_manifest_by_default(monkeypatch):
         assert timeout == 8
         return io.BytesIO(json.dumps(manifest).encode("utf-8"))
 
-    monkeypatch.setattr(update, "urlopen", fake_urlopen)
+    monkeypatch.setattr(update, "_open_update_url", fake_urlopen)
 
     result = update_status()
 
@@ -93,7 +96,7 @@ def test_update_status_handles_incomplete_manifest_response(monkeypatch):
     def fail_urlopen(request, timeout):
         raise IncompleteRead(b'{"version":', 32)
 
-    monkeypatch.setattr(update, "urlopen", fail_urlopen)
+    monkeypatch.setattr(update, "_open_update_url", fail_urlopen)
 
     result = update_status()
 
@@ -125,6 +128,8 @@ def test_packaging_uses_the_canonical_version_source():
         "setup.iss",
     ]
     assert "skipifsilent" not in setup
+    assert "CloseApplications=force" in setup
+    assert "CloseApplicationsFilter=frame-our-work.exe" in setup
     assert "ParamCount" in setup
     assert "ParamStr(I)" in setup
     assert "CmdLineParamExists" not in setup
@@ -183,6 +188,180 @@ def test_update_status_reports_invalid_manifest_without_raising(monkeypatch):
     assert "更新信息无效" in result["error"]
 
 
+def test_manifest_rejects_non_https_installer_unless_local_override(monkeypatch):
+    manifest = {
+        "version": "0.13.9",
+        "installerUrl": "http://downloads.example.test/app.exe",
+        "sha256": "a" * 64,
+        "sizeBytes": 10,
+    }
+
+    with pytest.raises(ValueError, match="https"):
+        update._validated_manifest(manifest)
+
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    with pytest.raises(ValueError, match="https"):
+        update._validated_manifest(manifest)
+    checked = update._validated_manifest({**manifest, "installerUrl": "http://localhost:4174/app.exe"})
+    assert checked["installerUrl"].startswith("http://localhost")
+
+
+def test_manifest_urls_try_team_mirror_before_official_fallback(monkeypatch):
+    seen = []
+    manifest = {
+        "version": APP_VERSION,
+        "installerUrl": "https://downloads.example.test/app.exe",
+        "sha256": "a" * 64,
+        "sizeBytes": 10,
+    }
+
+    def fake_urlopen(request, timeout):
+        seen.append(request.full_url)
+        if "team.example.test" in request.full_url:
+            raise update.URLError("offline")
+        return io.BytesIO(json.dumps(manifest).encode("utf-8"))
+
+    monkeypatch.setattr(update, "_open_update_url", fake_urlopen)
+    result = update._manifest_from_url("https://team.example.test")
+
+    assert result == manifest
+    assert seen[:2] == [
+        "https://team.example.test/app-update.json",
+        "https://team.example.test/downloads/app-update.json",
+    ]
+
+
+def test_manifest_urls_skip_non_https_mirrors(monkeypatch):
+    monkeypatch.setenv(
+        UPDATE_MANIFEST_URLS_ENV,
+        "http://mirror.example.test/app-update.json, file:///tmp/app-update.json",
+    )
+    monkeypatch.delenv(update.ALLOW_INSECURE_UPDATE_ENV, raising=False)
+
+    assert update._manifest_urls() == [update.DEFAULT_UPDATE_MANIFEST_URL]
+
+    monkeypatch.setenv(
+        UPDATE_MANIFEST_URLS_ENV,
+        "http://localhost:4174/app-update.json, http://mirror.example.test/app-update.json",
+    )
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    assert update._manifest_urls()[0] == "http://localhost:4174/app-update.json"
+
+
+def test_manifest_redirect_downgrade_is_rejected(monkeypatch):
+    monkeypatch.setenv(update.UPDATE_MANIFEST_URL_ENV, "https://updates.example.test/app-update.json")
+
+    def fake_build_opener(handler):
+        class RedirectingOpener:
+            def open(self, request, timeout):
+                return handler.redirect_request(
+                    request,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    "http://updates.example.test/app-update.json",
+                )
+
+        return RedirectingOpener()
+
+    monkeypatch.setattr(update, "build_opener", fake_build_opener)
+
+    with pytest.raises(update.URLError, match="https"):
+        update._manifest_from_url()
+
+
+def test_installer_redirect_downgrade_is_rejected(monkeypatch, tmp_path):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
+    monkeypatch.setattr(update, "_is_windows", lambda: True)
+    download_dir = tmp_path / "fow-update-test"
+    download_dir.mkdir()
+    monkeypatch.setattr(update.tempfile, "mkdtemp", lambda prefix: str(download_dir))
+    started = []
+    monkeypatch.setattr(update.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+
+    def fake_build_opener(handler):
+        class RedirectingOpener:
+            def open(self, request, timeout):
+                return handler.redirect_request(
+                    request,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    "http://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
+                )
+
+        return RedirectingOpener()
+
+    monkeypatch.setattr(update, "build_opener", fake_build_opener)
+
+    with pytest.raises(ValueError, match="https"):
+        update.install_windows_update(
+            {
+                "version": "0.13.9",
+                "installerUrl": "http://localhost:4174/Frame-Our-Work-0.13.9-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "sha256": "a" * 64,
+                "sizeBytes": 10,
+            }
+        )
+
+    assert started == []
+    assert not download_dir.exists()
+
+
+def test_setup_environment_removes_pyinstaller_state_and_mei_path(monkeypatch):
+    monkeypatch.setenv("_MEIPASS2", "C:\\Temp\\_MEI123")
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "C:\\Temp\\_MEI456")
+    monkeypatch.setenv("FOW_TEST_PATH", "C:\\Temp\\_MEI789")
+    monkeypatch.setenv("PATH", os.pathsep.join(["C:\\Temp\\_MEI000", "C:\\Windows"]))
+
+    environment = update._setup_environment()
+
+    assert "_MEIPASS2" not in environment
+    assert "_PYI_APPLICATION_HOME_DIR" not in environment
+    assert "FOW_TEST_PATH" not in environment
+    assert "_MEI" not in environment["PATH"]
+    assert "C:\\Windows" in environment["PATH"]
+
+
+def test_startup_cleans_only_owned_expired_update_directories(tmp_path, monkeypatch):
+    stale = tmp_path / "fow-update-stale"
+    active = tmp_path / "fow-update-active"
+    fresh = tmp_path / "fow-update-fresh"
+    unmarked = tmp_path / "fow-update-unmarked"
+    wrong_app = tmp_path / "fow-update-other-app"
+    for candidate in (stale, active, fresh, unmarked, wrong_app):
+        candidate.mkdir()
+        (candidate / "payload.exe").write_bytes(b"payload")
+
+    old = 1000 - update._STALE_DOWNLOAD_SECONDS - 1
+    (stale / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 123, "timestamp": old}), encoding="utf-8"
+    )
+    (active / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 456, "timestamp": old}), encoding="utf-8"
+    )
+    (fresh / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": update._UPDATE_OWNER_APP, "pid": 789, "timestamp": 1000}), encoding="utf-8"
+    )
+    (wrong_app / update._UPDATE_OWNER_MARKER).write_text(
+        json.dumps({"app": "other-app", "pid": 123, "timestamp": old}), encoding="utf-8"
+    )
+    monkeypatch.setattr(update.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(update.time, "time", lambda: 1000)
+    monkeypatch.setattr(update, "_process_is_running", lambda pid: pid == 456)
+
+    update._clean_stale_downloads()
+
+    assert not stale.exists()
+    assert active.exists()
+    assert fresh.exists()
+    assert unmarked.exists()
+    assert wrong_app.exists()
+
+
 def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "FOW_UPDATE_MANIFEST",
@@ -208,8 +387,61 @@ def test_update_endpoint_exposes_local_metadata(tmp_path, monkeypatch):
     assert result["sizeBytes"] == 10
 
 
+def test_update_banner_renders_and_dismisses_in_a_real_browser(tmp_path, monkeypatch):
+    pw = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv(
+        "FOW_UPDATE_MANIFEST",
+        json.dumps(
+            {
+                "version": "0.13.9",
+                "installerUrl": "https://downloads.example.test/Frame-Our-Work-0.13.9-Setup.exe",
+                "assetName": "Frame-Our-Work-0.13.9-Setup.exe",
+                "sha256": "a" * 64,
+                "sizeBytes": 1234,
+            }
+        ),
+    )
+    store = FowStore(tmp_path / "update-ui.db")
+    server = serve(store, port=0, static_root=Path(__file__).parents[1] / "fow/web")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        wait_for_local_server(server, thread=thread, name="update banner UI server")
+        with pw.sync_playwright() as playwright:
+            channel = os.getenv("FOW_BROWSER_CHANNEL")
+            if not channel and not Path(playwright.chromium.executable_path).exists():
+                edge = Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+                if not edge.exists():
+                    pytest.skip("Install Playwright Chromium or set FOW_BROWSER_CHANNEL")
+                channel = "msedge"
+            browser = playwright.chromium.launch(channel=channel, headless=True)
+            page = browser.new_page(viewport={"width": 1380, "height": 900})
+            page_errors = []
+            page.on("pageerror", lambda error: page_errors.append(str(error)))
+            try:
+                page.goto(f"http://127.0.0.1:{server.server_port}/")
+                banner = page.locator("aside.app-update-banner[role=status]")
+                banner.wait_for()
+                assert "Frame Our Work v0.13.9" in banner.inner_text()
+                assert banner.get_by_role("button", name="更新", exact=True).is_visible()
+
+                banner.get_by_role("button", name="关闭更新提示").click()
+                assert page.locator("aside.app-update-banner").count() == 0
+                assert page.evaluate("localStorage.getItem('fow.updateDismissedVersion')") == "0.13.9"
+            finally:
+                browser.close()
+            assert not page_errors, page_errors
+    finally:
+        server.shutdown()
+        thread.join(2)
+        server.server_close()
+        server.executor.close()
+        store.close()
+
+
 @pytest.fixture
-def installer_server(tmp_path):
+def installer_server(tmp_path, monkeypatch):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
     payload = b"real local Windows Setup payload\x00"
     (tmp_path / "Frame-Our-Work-0.13.4-Setup.exe").write_bytes(payload)
     def handler(*args, **kwargs):
@@ -229,7 +461,8 @@ def installer_server(tmp_path):
 
 
 @pytest.fixture
-def real_installer_server(tmp_path):
+def real_installer_server(tmp_path, monkeypatch):
+    monkeypatch.setenv(update.ALLOW_INSECURE_UPDATE_ENV, "1")
     source = Path(__file__).parents[1] / "packaging/dist/windows" / APP_VERSION / "frame-our-work.exe"
     if not source.exists():
         pytest.skip("local Windows EXE build is not available")

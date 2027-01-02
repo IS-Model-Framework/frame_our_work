@@ -16,7 +16,8 @@ SetupIconFile=..\..\assets\fow.ico
 UninstallDisplayIcon={app}\frame-our-work.exe
 Compression=lzma2
 WizardStyle=modern
-CloseApplications=no
+CloseApplications=force
+CloseApplicationsFilter=frame-our-work.exe
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"
 [Files]
