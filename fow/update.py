@@ -17,6 +17,9 @@ from .version import APP_VERSION
 
 UPDATE_MANIFEST_ENV = "FOW_UPDATE_MANIFEST"
 UPDATE_MANIFEST_URL_ENV = "FOW_UPDATE_MANIFEST_URL"
+DEFAULT_UPDATE_MANIFEST_URL = (
+    "https://github.com/IS-Model-Framework/frame_our_work/releases/latest/download/app-update.json"
+)
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -43,7 +46,11 @@ def _manifest_from_env() -> dict | None:
 
 
 def _manifest_from_url() -> dict | None:
-    url = os.environ.get(UPDATE_MANIFEST_URL_ENV, "").strip()
+    configured = os.environ.get(UPDATE_MANIFEST_URL_ENV)
+    if configured is None:
+        url = DEFAULT_UPDATE_MANIFEST_URL
+    else:
+        url = configured.strip()
     if not url:
         return None
     request = Request(url, headers={"Accept": "application/json"})
@@ -129,7 +136,7 @@ def install_windows_update(manifest: dict) -> dict:
         if digest.hexdigest() != checked["sha256"]:
             raise ValueError("更新包 SHA-256 校验失败")
         try:
-            subprocess.Popen([str(target), "/SILENT", "/NORESTART"], close_fds=True)
+            subprocess.Popen([str(target), "/SILENT", "/NORESTART", "/FOWUPDATE"], close_fds=True)
         except OSError as exc:
             raise RuntimeError(f"Windows Setup 启动失败：{exc}") from exc
         return {
