@@ -196,7 +196,7 @@ def ensure_team_data_schema(conn) -> None:
         CREATE TABLE IF NOT EXISTS fow_artifact_content(
             corp TEXT NOT NULL, team TEXT NOT NULL, artifact_id TEXT NOT NULL,
             run_id TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
-            PRIMARY KEY(corp, team, artifact_id),
+            PRIMARY KEY(corp, team, run_id, artifact_id),
             FOREIGN KEY(corp, team, sha256) REFERENCES fow_artifact_blobs(corp, team, sha256)
         );
         CREATE INDEX IF NOT EXISTS fow_artifact_content_team_time

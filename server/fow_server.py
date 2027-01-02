@@ -2912,8 +2912,8 @@ class Hub:
             if declared and declared != digest:
                 raise Problem(409, "artifact digest does not match content")
             prior = self.db.execute(
-                "SELECT sha256 FROM fow_artifact_content WHERE corp=? AND team=? AND artifact_id=?",
-                (self.corp, p["team"], artifact_id),
+                "SELECT sha256 FROM fow_artifact_content WHERE corp=? AND team=? AND run_id=? AND artifact_id=?",
+                (self.corp, p["team"], run_id, artifact_id),
             ).fetchone()
             if prior and prior["sha256"] != digest:
                 raise Problem(409, "artifact content is already bound to another digest")
@@ -2944,8 +2944,8 @@ class Hub:
             )
             metadata.update({"sha256": digest, "size": len(content), "availability": "available", "scope": "team"})
             self.db.execute(
-                "UPDATE run_artifacts SET content=?,updated=? WHERE corp=? AND team=? AND artifact_id=?",
-                (canonical_json(metadata), utc_now(), self.corp, p["team"], artifact_id),
+                "UPDATE run_artifacts SET content=?,updated=? WHERE corp=? AND team=? AND run_id=? AND artifact_id=?",
+                (canonical_json(metadata), utc_now(), self.corp, p["team"], run_id, artifact_id),
             )
             self._publish_run_change(p, run_id)
             self.changed.notify_all()
