@@ -490,13 +490,78 @@ def test_stage_iscc_dummy_protects_real_build_outputs_and_requires_marker_for_cl
     assert real_exe.is_file()
     assert real_installer.is_file()
 
-    # Once clean, staging creates the marker and dummy EXE, and cleanup removes it cleanly.
+    # Once clean, staging creates the marker and dummy EXE, and cleanup removes only managed files
+    # and removes the version directory when empty.
     real_exe.unlink()
     real_installer.unlink()
     staged = smoke.stage_iscc_dummy(tmp_path, cleanup=False)
-    assert Path(staged["marker"]).is_file()
+    marker_path = Path(staged["marker"])
+    assert marker_path.is_file()
     assert Path(staged["dummyExe"]).is_file()
+    marker_doc = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert marker_doc["managedFiles"] == ["frame-our-work.exe", "Frame-Our-Work-0.13.6-Setup.exe"]
+    # Simulate ISCC producing the dummy Setup EXE.
+    dummy_installer = dist_dir / "Frame-Our-Work-0.13.6-Setup.exe"
+    dummy_installer.write_bytes(b"DUMMY-SETUP-EXE")
 
     cleaned = smoke.stage_iscc_dummy(tmp_path, cleanup=True)
     assert cleaned["cleaned"] is True
+    assert cleaned["dirRemoved"] is True
+    assert cleaned["preservedFiles"] == []
     assert not dist_dir.exists()
+
+
+def test_stage_iscc_dummy_cleanup_never_deletes_coexisting_real_files_when_marker_present(
+    tmp_path: Path,
+) -> None:
+    version_file = tmp_path / "fow" / "version.py"
+    version_file.parent.mkdir(parents=True, exist_ok=True)
+    version_file.write_text('APP_VERSION = "0.13.7"\n', encoding="utf-8")
+
+    staged = smoke.stage_iscc_dummy(tmp_path, cleanup=False)
+    dist_dir = Path(staged["distDir"])
+    dummy_installer = Path(staged["expectedInstaller"])
+    dummy_installer.write_bytes(b"DUMMY-SETUP")
+
+    # Coexisting real/extra files alongside the marker file must never be deleted by --cleanup.
+    extra_manifest = dist_dir / "app-update.json"
+    extra_manifest.write_text('{"version": "0.13.7"}\n', encoding="utf-8")
+    extra_dir = dist_dir / "extra-real-artifacts"
+    extra_dir.mkdir()
+    extra_nested = extra_dir / "release-manifest.json"
+    extra_nested.write_text('{"real": true}\n', encoding="utf-8")
+
+    # Re-staging must also refuse while unexpected files coexist with the marker.
+    with pytest.raises(RuntimeError, match="unexpected files present"):
+        smoke.stage_iscc_dummy(tmp_path, cleanup=False)
+
+    cleaned = smoke.stage_iscc_dummy(tmp_path, cleanup=True)
+    assert cleaned["cleaned"] is True
+    assert cleaned["dirRemoved"] is False
+    assert set(cleaned["removedFiles"]) == {
+        "frame-our-work.exe",
+        "Frame-Our-Work-0.13.7-Setup.exe",
+        smoke.ISCC_DUMMY_MARKER,
+    }
+    assert set(cleaned["preservedFiles"]) == {"app-update.json", "extra-real-artifacts"}
+    assert dist_dir.is_dir()
+    assert extra_manifest.read_text(encoding="utf-8") == '{"version": "0.13.7"}\n'
+    assert extra_nested.read_text(encoding="utf-8") == '{"real": true}\n'
+    assert not (dist_dir / "frame-our-work.exe").exists()
+    assert not dummy_installer.exists()
+    assert not (dist_dir / smoke.ISCC_DUMMY_MARKER).exists()
+
+    # Also verify that if a real EXE replaced frame-our-work.exe while the marker was present,
+    # --cleanup refuses to delete the real EXE.
+    extra_manifest.unlink()
+    extra_nested.unlink()
+    extra_dir.rmdir()
+    smoke.stage_iscc_dummy(tmp_path, cleanup=False)
+    real_exe = dist_dir / "frame-our-work.exe"
+    real_exe.write_bytes(b"REAL-REPLACED-PYINSTALLER-EXE")
+
+    cleaned_after_replace = smoke.stage_iscc_dummy(tmp_path, cleanup=True)
+    assert cleaned_after_replace["dirRemoved"] is False
+    assert "frame-our-work.exe" in cleaned_after_replace["preservedFiles"]
+    assert real_exe.read_bytes() == b"REAL-REPLACED-PYINSTALLER-EXE"
+    assert not (dist_dir / smoke.ISCC_DUMMY_MARKER).exists()
